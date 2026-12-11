@@ -5,6 +5,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from app.core.config import settings
 from app.core.database import check_db_connection
 from app.core.storage import storage_service
+from app.modules.activos.router import (
+    activos_router,
+    categorias_router,
+    plan_maestro_router,
+    ubicaciones_router,
+)
 from app.modules.auth.router import auth_router, usuarios_router
 
 app = FastAPI(
@@ -73,6 +79,10 @@ def healthcheck() -> JSONResponse:
 
 api_v1_router.include_router(auth_router)
 api_v1_router.include_router(usuarios_router)
+api_v1_router.include_router(ubicaciones_router)
+api_v1_router.include_router(categorias_router)
+api_v1_router.include_router(activos_router)
+api_v1_router.include_router(plan_maestro_router)
 app.include_router(api_v1_router)
 
 
