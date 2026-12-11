@@ -323,7 +323,7 @@ def update_activo(db: Session, activo_id: int, data: ActivoUpdate) -> Activo:
 
     if not final_es_grupo and final_cantidad != 1:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Para activos individuales (es_grupo=false), cantidad_total debe ser 1.",
         )
 
