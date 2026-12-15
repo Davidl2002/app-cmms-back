@@ -18,13 +18,27 @@ class StorageService:
     def __init__(self) -> None:
         self.bucket = settings.S3_BUCKET
         self.default_expires = settings.S3_PRESIGNED_EXPIRES_SECONDS
+        s3_cfg = Config(signature_version="s3v4")
         self._client = boto3.client(
             "s3",
             endpoint_url=settings.S3_ENDPOINT,
             aws_access_key_id=settings.S3_ACCESS_KEY,
             aws_secret_access_key=settings.S3_SECRET_KEY,
             region_name=settings.S3_REGION,
-            config=Config(signature_version="s3v4"),
+            config=s3_cfg,
+        )
+        public_endpoint = (settings.S3_PUBLIC_ENDPOINT or settings.S3_ENDPOINT).strip()
+        self._public_client = (
+            self._client
+            if public_endpoint == settings.S3_ENDPOINT
+            else boto3.client(
+                "s3",
+                endpoint_url=public_endpoint,
+                aws_access_key_id=settings.S3_ACCESS_KEY,
+                aws_secret_access_key=settings.S3_SECRET_KEY,
+                region_name=settings.S3_REGION,
+                config=s3_cfg,
+            )
         )
 
     def check_connection(self) -> bool:
@@ -70,7 +84,7 @@ class StorageService:
 
     def generate_presigned_url(self, object_key: str, expires_in: int | None = None) -> str:
         """Genera una URL firmada temporal para visualización segura desde el frontend."""
-        return self._client.generate_presigned_url(
+        return self._public_client.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": object_key},
             ExpiresIn=expires_in or self.default_expires,

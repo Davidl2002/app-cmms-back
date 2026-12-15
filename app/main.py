@@ -18,8 +18,10 @@ from app.modules.activos.router import (
 )
 from app.modules.auth.models import RolUsuario, Usuario
 from app.modules.auth.router import auth_router, usuarios_router
+from app.modules.bitacora.router import bitacora_router
 from app.modules.ordenes_trabajo.router import ot_router
 from app.modules.planificacion.router import planificacion_router
+from app.modules.reportes.router import reportes_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -157,6 +159,8 @@ api_v1_router.include_router(activos_router)
 api_v1_router.include_router(plan_maestro_router)
 api_v1_router.include_router(planificacion_router)
 api_v1_router.include_router(ot_router)
+api_v1_router.include_router(bitacora_router)
+api_v1_router.include_router(reportes_router)
 app.include_router(api_v1_router)
 
 
