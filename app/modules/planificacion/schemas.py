@@ -183,6 +183,9 @@ class PlanificacionTareaResponse(BaseModel):
     unidad_ref: str | None
     cantidad_unidades: int | None
     apoyo_externo: str | None
+    tiempo_acumulado_seg: int = 0
+    inicio_tramo_at: datetime | None = None
+    en_pausa: bool = False
     created_at: datetime
     updated_at: datetime
     activo: ActivoResumenResponse | None = None

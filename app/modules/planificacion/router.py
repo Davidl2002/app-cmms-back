@@ -316,6 +316,46 @@ async def update_tarea_estado(
     return tarea
 
 
+@planificacion_router.post(
+    "/tareas/{tarea_id}/pausar",
+    response_model=PlanificacionTareaResponse,
+    summary="Pausar ejecución de una tarea conservando el tiempo acumulado",
+)
+async def pausar_tarea(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    tarea, notifications = await run_in_threadpool(
+        service.pausar_tarea,
+        db,
+        tarea_id,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return tarea
+
+
+@planificacion_router.post(
+    "/tareas/{tarea_id}/reanudar",
+    response_model=PlanificacionTareaResponse,
+    summary="Reanudar ejecución de una tarea previamente pausada",
+)
+async def reanudar_tarea(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    tarea, notifications = await run_in_threadpool(
+        service.reanudar_tarea,
+        db,
+        tarea_id,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return tarea
+
+
 @planificacion_router.delete(
     "/tareas/{tarea_id}",
     status_code=status.HTTP_204_NO_CONTENT,

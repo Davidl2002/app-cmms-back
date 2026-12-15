@@ -68,6 +68,8 @@ def _build_task_ws_payload(
             "unidad_ref": tarea.unidad_ref,
             "cantidad_unidades": tarea.cantidad_unidades,
             "apoyo_externo": tarea.apoyo_externo,
+            "tiempo_acumulado_seg": tarea.tiempo_acumulado_seg,
+            "en_pausa": tarea.en_pausa,
             "responsables": [
                 {
                     "id": u.id,
@@ -662,27 +664,34 @@ def update_tarea(
     return updated, notifications
 
 
-def update_tarea_estado(
-    db: Session,
-    tarea_id: int,
-    nuevo_estado: EstadoTarea,
-    actor: Usuario,
-) -> tuple[PlanificacionTarea, list[WsNotification]]:
-    tarea = get_tarea_or_404(db, tarea_id)
-
+def _check_task_actor_permission(tarea: PlanificacionTarea, actor: Usuario) -> set[int]:
     assigned_ids = {u.id for u in tarea.responsables}
     is_admin = actor.rol in (RolUsuario.SUPERADMIN, RolUsuario.ADMIN)
     if not is_admin and actor.id not in assigned_ids:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Solo los técnicos asignados a esta tarea o el Jefe de Mantenimiento pueden cambiar su estado.",
+            detail="Solo los técnicos asignados a esta tarea o el Jefe de Mantenimiento pueden operarla.",
         )
+    return assigned_ids
 
-    tarea.estado = nuevo_estado
-    db.commit()
-    updated = get_tarea_or_404(db, tarea.id)
 
-    payload = _build_task_ws_payload("planificacion.tarea_estado_actualizado", updated, actor)
+def _close_active_segment(tarea: PlanificacionTarea, now: datetime) -> None:
+    if not tarea.en_pausa and tarea.inicio_tramo_at is not None:
+        start = tarea.inicio_tramo_at
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        elapsed = max(0, int((now - start).total_seconds()))
+        tarea.tiempo_acumulado_seg = (tarea.tiempo_acumulado_seg or 0) + elapsed
+    tarea.inicio_tramo_at = None
+
+
+def _build_task_status_notifications(
+    event_name: str,
+    updated: PlanificacionTarea,
+    actor: Usuario,
+    assigned_ids: set[int],
+) -> list[WsNotification]:
+    payload = _build_task_ws_payload(event_name, updated, actor)
     notifications = [
         WsNotification(
             target_user_ids=None,
@@ -699,8 +708,98 @@ def update_tarea_estado(
                 payload=payload,
             )
         )
+    return notifications
 
-    return updated, notifications
+
+def update_tarea_estado(
+    db: Session,
+    tarea_id: int,
+    nuevo_estado: EstadoTarea,
+    actor: Usuario,
+) -> tuple[PlanificacionTarea, list[WsNotification]]:
+    tarea = get_tarea_or_404(db, tarea_id)
+    assigned_ids = _check_task_actor_permission(tarea, actor)
+    now = datetime.now(timezone.utc)
+
+    if nuevo_estado == EstadoTarea.EN_PROCESO:
+        if tarea.estado != EstadoTarea.EN_PROCESO:
+            tarea.en_pausa = False
+            tarea.inicio_tramo_at = now
+    else:
+        _close_active_segment(tarea, now)
+        tarea.en_pausa = False
+
+    tarea.estado = nuevo_estado
+    db.commit()
+    updated = get_tarea_or_404(db, tarea.id)
+    return updated, _build_task_status_notifications(
+        "planificacion.tarea_estado_actualizado",
+        updated,
+        actor,
+        assigned_ids,
+    )
+
+
+def pausar_tarea(
+    db: Session,
+    tarea_id: int,
+    actor: Usuario,
+) -> tuple[PlanificacionTarea, list[WsNotification]]:
+    """Pausa una tarea EN_PROCESO acumulando los segundos trabajados hasta el momento."""
+    tarea = get_tarea_or_404(db, tarea_id)
+    assigned_ids = _check_task_actor_permission(tarea, actor)
+
+    if tarea.estado != EstadoTarea.EN_PROCESO:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se puede pausar una tarea que se encuentra EN_PROCESO.",
+        )
+    if tarea.en_pausa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="La tarea ya se encuentra en pausa.",
+        )
+
+    now = datetime.now(timezone.utc)
+    _close_active_segment(tarea, now)
+    tarea.en_pausa = True
+    db.commit()
+
+    updated = get_tarea_or_404(db, tarea.id)
+    return updated, _build_task_status_notifications(
+        "planificacion.tarea_pausada",
+        updated,
+        actor,
+        assigned_ids,
+    )
+
+
+def reanudar_tarea(
+    db: Session,
+    tarea_id: int,
+    actor: Usuario,
+) -> tuple[PlanificacionTarea, list[WsNotification]]:
+    """Reanuda una tarea pausada iniciando un nuevo tramo de tiempo sin perder lo acumulado."""
+    tarea = get_tarea_or_404(db, tarea_id)
+    assigned_ids = _check_task_actor_permission(tarea, actor)
+
+    if tarea.estado != EstadoTarea.EN_PROCESO or not tarea.en_pausa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se puede reanudar una tarea EN_PROCESO que esté en pausa.",
+        )
+
+    tarea.en_pausa = False
+    tarea.inicio_tramo_at = datetime.now(timezone.utc)
+    db.commit()
+
+    updated = get_tarea_or_404(db, tarea.id)
+    return updated, _build_task_status_notifications(
+        "planificacion.tarea_reanudada",
+        updated,
+        actor,
+        assigned_ids,
+    )
 
 
 def delete_tarea(db: Session, tarea_id: int) -> None:
