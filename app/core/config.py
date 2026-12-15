@@ -19,6 +19,7 @@ class Settings(BaseSettings):
 
     # Almacenamiento S3 / MinIO
     S3_ENDPOINT: str
+    S3_PUBLIC_ENDPOINT: str | None = None
     S3_BUCKET: str = "evidencias-mtto"
     S3_ACCESS_KEY: str
     S3_SECRET_KEY: str
