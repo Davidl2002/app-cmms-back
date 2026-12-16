@@ -5,12 +5,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from jose import JWTError
 
+from sqlalchemy import text
+
 from app.core.config import settings
 from app.core.database import Base, SessionLocal, check_db_connection, engine
 from app.core.security import decode_access_token
 from app.core.storage import storage_service
 from app.core.ws_manager import ws_manager
 from app.modules.notificaciones.models import Notificacion
+from app.modules.ordenes_trabajo.models import OTHistorialCambio
 from app.modules.activos.router import (
     activos_router,
     categorias_router,
@@ -39,10 +42,29 @@ app = FastAPI(
 
 
 @app.on_event("startup")
-def ensure_notificaciones_table() -> None:
-    """Garantiza que la tabla notificaciones exista incluso tras recrear el contenedor PostgreSQL."""
+def ensure_runtime_schema() -> None:
+    """Garantiza tablas y columnas de soporte (notificaciones, firmas de OT e historial)."""
     try:
-        Base.metadata.create_all(bind=engine, tables=[Notificacion.__table__])
+        Base.metadata.create_all(
+            bind=engine,
+            tables=[Notificacion.__table__, OTHistorialCambio.__table__],
+        )
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "ALTER TABLE ordenes_trabajo "
+                    "ADD COLUMN IF NOT EXISTS firma_realizado_img TEXT, "
+                    "ADD COLUMN IF NOT EXISTS firma_aprobado_img TEXT, "
+                    "ADD COLUMN IF NOT EXISTS firma_verificado_img TEXT"
+                )
+            )
+            conn.execute(
+                text(
+                    "ALTER TABLE ot_tareas_checklist "
+                    "ADD COLUMN IF NOT EXISTS planificacion_tarea_id INTEGER "
+                    "REFERENCES planificacion_tareas(id) ON DELETE SET NULL"
+                )
+            )
     except Exception:
         pass
 

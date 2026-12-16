@@ -53,12 +53,12 @@ def build_token_response(usuario: Usuario) -> TokenResponse:
 
 
 def list_tecnicos_activos(db: Session) -> list[Usuario]:
-    """Devuelve el listado ligero de técnicos activos para selectores de asignación."""
+    """Devuelve el listado ligero de técnicos y jefes de mantenimiento activos para asignación."""
     stmt = (
         select(Usuario)
         .where(
             Usuario.activo.is_(True),
-            Usuario.rol == RolUsuario.TECNICO,
+            Usuario.rol.in_([RolUsuario.TECNICO, RolUsuario.ADMIN]),
         )
         .order_by(Usuario.codigo_tecnico.asc().nulls_last(), Usuario.nombre_completo.asc())
     )

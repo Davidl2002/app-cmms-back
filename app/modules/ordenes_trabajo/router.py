@@ -31,13 +31,17 @@ from app.modules.ordenes_trabajo.schemas import (
 from app.modules.planificacion.service import WsNotification
 
 AuthUserDep = Annotated[Usuario, Depends(get_current_user)]
+AdminOnlyDep = Annotated[
+    Usuario,
+    Depends(require_roles([RolUsuario.ADMIN])),
+]
 AdminOrSuperDep = Annotated[
     Usuario,
     Depends(require_roles([RolUsuario.SUPERADMIN, RolUsuario.ADMIN])),
 ]
-VerificadorOrSuperDep = Annotated[
+VerificadorOnlyDep = Annotated[
     Usuario,
-    Depends(require_roles([RolUsuario.SUPERADMIN, RolUsuario.VERIFICADOR])),
+    Depends(require_roles([RolUsuario.VERIFICADOR])),
 ]
 ReviewerDep = Annotated[
     Usuario,
@@ -121,15 +125,27 @@ def get_mis_ordenes_trabajo(
     )
 
 
+@ot_router.get(
+    "/tareas-asignadas",
+    response_model=dict[int, str],
+    summary="Mapa de planificacion_tarea_id -> codigo_ot para evitar doble asignación a OTs",
+)
+def get_tareas_asignadas_en_ot(
+    _current_user: AuthUserDep,
+    db: DbDep,
+) -> dict[int, str]:
+    return service.get_assigned_planificacion_tareas_map(db)
+
+
 @ot_router.post(
     "",
     response_model=OrdenTrabajoDetalleResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Crear Orden de Trabajo con código correlativo y checklist automático por grupo_ot",
+    summary="Crear Orden de Trabajo con código correlativo y checklist automático (Jefe Mtto)",
 )
 async def create_orden_trabajo(
     payload: OrdenTrabajoCreate,
-    current_user: AuthUserDep,
+    current_user: AdminOrSuperDep,
     db: DbDep,
 ) -> OrdenTrabajoDetalleResponse:
     ot, notifications = await run_in_threadpool(
@@ -218,6 +234,21 @@ def update_checklist_item(
     return service.update_checklist_item(db, ot_id, item_id, payload, current_user)
 
 
+@ot_router.delete(
+    "/{ot_id}/checklist/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar un ítem del checklist de una OT abierta/en proceso (ADMIN)",
+)
+def delete_checklist_item(
+    ot_id: int,
+    item_id: int,
+    current_user: AdminOrSuperDep,
+    db: DbDep,
+) -> Response:
+    service.delete_checklist_item(db, ot_id, item_id, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # =========================================================
 # EVIDENCIAS FOTOGRÁFICAS (MULTIPART -> MINIO S3)
 # =========================================================
@@ -246,7 +277,7 @@ async def upload_ot_evidencia(
     current_user: AuthUserDep,
     db: DbDep,
     archivo: Annotated[UploadFile, File(description="Fotografía de evidencia (JPEG, PNG, WEBP, HEIC)")],
-    observacion: Annotated[str, Form(min_length=2, description="Descripción técnica del hallazgo o trabajo")],
+    observacion: Annotated[str | None, Form(description="Descripción técnica opcional")] = None,
     area_equipo_detalle: Annotated[
         str | None,
         Form(description="Detalle específico de la parte o zona fotografiada"),
@@ -324,11 +355,11 @@ async def enviar_ot_a_aprobacion(
 @ot_router.post(
     "/{ot_id}/aprobar",
     response_model=OrdenTrabajoDetalleResponse,
-    summary="Firma del Jefe de Mantenimiento (ADMIN) y notificación WebSocket a VERIFICADOR",
+    summary="Firma exclusiva del Jefe de Mantenimiento (ADMIN) y notificación a VERIFICADOR",
 )
 async def aprobar_ot(
     ot_id: int,
-    current_user: AdminOrSuperDep,
+    current_user: AdminOnlyDep,
     db: DbDep,
     payload: OTAprobarRequest | None = None,
 ) -> OrdenTrabajoDetalleResponse:
@@ -347,11 +378,11 @@ async def aprobar_ot(
 @ot_router.post(
     "/{ot_id}/verificar",
     response_model=OrdenTrabajoDetalleResponse,
-    summary="Firma de Inocuidad / Calidad (VERIFICADOR) -> CERRADA",
+    summary="Firma exclusiva de Inocuidad / Calidad (VERIFICADOR) -> CERRADA",
 )
 async def verificar_y_cerrar_ot(
     ot_id: int,
-    current_user: VerificadorOrSuperDep,
+    current_user: VerificadorOnlyDep,
     db: DbDep,
     payload: OTVerificarRequest | None = None,
 ) -> OrdenTrabajoDetalleResponse:
@@ -383,6 +414,29 @@ async def observar_ot(
         db,
         ot_id,
         payload,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return service.serialize_ot_detalle(ot)
+
+
+@ot_router.post(
+    "/{ot_id}/reabrir",
+    response_model=OrdenTrabajoDetalleResponse,
+    summary="Reabrir una OT (cerrada o pendiente) a EN_PROCESO para que los técnicos puedan editarla (ADMIN)",
+)
+async def reabrir_ot(
+    ot_id: int,
+    current_user: AdminOrSuperDep,
+    db: DbDep,
+    payload: OTRechazarRequest | None = None,
+) -> OrdenTrabajoDetalleResponse:
+    motivo = payload.motivo if payload else "Reabierta por Jefatura de Mantenimiento para completar información."
+    ot, notifications = await run_in_threadpool(
+        service.reabrir_ot,
+        db,
+        ot_id,
+        motivo,
         current_user,
     )
     await _dispatch_ws_notifications(notifications)

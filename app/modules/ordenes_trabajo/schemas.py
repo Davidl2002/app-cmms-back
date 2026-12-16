@@ -24,13 +24,18 @@ def _clean_optional_str(value: str | None) -> str | None:
 # =========================================================
 class OTChecklistItemCreate(BaseModel):
     plan_maestro_id: int | None = Field(default=None, ge=1)
-    descripcion_tarea: str = Field(..., min_length=2)
+    planificacion_tarea_id: int | None = Field(default=None, ge=1)
+    descripcion_tarea: str | None = Field(default=None)
     observacion: str | None = None
 
     @field_validator("descripcion_tarea")
     @classmethod
-    def clean_desc(cls, value: str) -> str:
+    def clean_desc(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
+        if not cleaned:
+            return None
         if len(cleaned) < 2:
             raise ValueError("La descripción de la tarea debe tener al menos 2 caracteres.")
         return cleaned
@@ -39,6 +44,12 @@ class OTChecklistItemCreate(BaseModel):
     @classmethod
     def clean_obs(cls, value: str | None) -> str | None:
         return _clean_optional_str(value)
+
+    @model_validator(mode="after")
+    def validate_desc_or_plan(self) -> "OTChecklistItemCreate":
+        if self.planificacion_tarea_id is None and not self.descripcion_tarea:
+            raise ValueError("Debe indicar descripcion_tarea o planificacion_tarea_id.")
+        return self
 
 
 class OTChecklistItemUpdate(BaseModel):
@@ -55,6 +66,7 @@ class OTChecklistItemResponse(BaseModel):
     id: int
     ot_id: int
     plan_maestro_id: int | None
+    planificacion_tarea_id: int | None = None
     descripcion_tarea: str
     completada: bool
     observacion: str | None
@@ -88,6 +100,10 @@ class OTEvidenciaResponse(BaseModel):
 # =========================================================
 class OrdenTrabajoCreate(BaseModel):
     planificacion_tarea_id: int | None = Field(default=None, ge=1)
+    planificacion_tarea_ids: list[int] = Field(
+        default_factory=list,
+        description="Lista de IDs de tareas planificadas (del mismo día o de distintos días) para agrupar en una sola OT.",
+    )
     activo_id: int | None = Field(default=None, ge=1)
     plan_maestro_id: int | None = Field(
         default=None,
@@ -131,12 +147,13 @@ class OrdenTrabajoCreate(BaseModel):
     def validate_origin(self) -> "OrdenTrabajoCreate":
         if (
             self.planificacion_tarea_id is None
+            and not self.planificacion_tarea_ids
             and self.activo_id is None
             and self.plan_maestro_id is None
             and not self.area_zona
         ):
             raise ValueError(
-                "Debe indicar al menos planificacion_tarea_id, activo_id, plan_maestro_id o area_zona."
+                "Debe indicar al menos planificacion_tarea_id, planificacion_tarea_ids, activo_id, plan_maestro_id o area_zona."
             )
         return self
 
@@ -171,6 +188,7 @@ class OTEnviarAprobacionRequest(BaseModel):
     observaciones_mtto: str | None = None
     observaciones_produccion: str | None = None
     tiempo_real_min: int | None = Field(default=None, ge=0)
+    firma_imagen: str | None = Field(default=None, max_length=700_000)
 
     @field_validator("reporte_trabajo", "observaciones_mtto", "observaciones_produccion")
     @classmethod
@@ -180,6 +198,7 @@ class OTEnviarAprobacionRequest(BaseModel):
 
 class OTAprobarRequest(BaseModel):
     observaciones_mtto: str | None = None
+    firma_imagen: str | None = Field(default=None, max_length=700_000)
 
     @field_validator("observaciones_mtto")
     @classmethod
@@ -189,6 +208,7 @@ class OTAprobarRequest(BaseModel):
 
 class OTVerificarRequest(BaseModel):
     observaciones_produccion: str | None = None
+    firma_imagen: str | None = Field(default=None, max_length=700_000)
 
     @field_validator("observaciones_produccion")
     @classmethod
@@ -241,6 +261,18 @@ class OrdenTrabajoResumenResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class OTHistorialResponse(BaseModel):
+    id: int
+    ot_id: int
+    usuario_id: int
+    accion: str
+    detalle: str
+    created_at: datetime
+    usuario: ResponsableResumenResponse | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class OrdenTrabajoDetalleResponse(BaseModel):
     id: int
     codigo_ot: str
@@ -264,6 +296,9 @@ class OrdenTrabajoDetalleResponse(BaseModel):
     aprobado_at: datetime | None
     verificado_por_id: int | None
     verificado_at: datetime | None
+    firma_realizado_img: str | None = None
+    firma_aprobado_img: str | None = None
+    firma_verificado_img: str | None = None
     created_at: datetime
     updated_at: datetime
     activo: ActivoResumenResponse | None = None
@@ -272,5 +307,6 @@ class OrdenTrabajoDetalleResponse(BaseModel):
     verificado_por: ResponsableResumenResponse | None = None
     checklist_items: list[OTChecklistItemResponse] = Field(default_factory=list)
     evidencias: list[OTEvidenciaResponse] = Field(default_factory=list)
+    historial: list[OTHistorialResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)

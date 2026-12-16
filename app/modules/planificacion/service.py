@@ -110,7 +110,7 @@ def _resolve_responsables(db: Session, responsable_ids: list[int]) -> list[Usuar
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"El usuario '{u.nombre_completo}' (id={u.id}) está inactivo y no puede ser asignado.",
             )
-        if u.rol not in (RolUsuario.TECNICO, RolUsuario.ADMIN, RolUsuario.SUPERADMIN):
+        if u.rol not in (RolUsuario.TECNICO, RolUsuario.ADMIN):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
