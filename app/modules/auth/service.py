@@ -1,5 +1,7 @@
+import re
+
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -129,16 +131,34 @@ def _ensure_unique_fields(
             )
 
 
+def _generate_next_codigo_tecnico(db: Session) -> str:
+    """Autogenera el siguiente código de técnico (T1, T2, T3...) cuando se omite."""
+    db.execute(text("SELECT pg_advisory_xact_lock(100001)"))
+    existing_codes = db.scalars(
+        select(Usuario.codigo_tecnico).where(Usuario.codigo_tecnico.is_not(None))
+    ).all()
+    max_num = 0
+    for code in existing_codes:
+        m = re.match(r"^T(\d+)$", (code or "").strip().upper())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"T{max_num + 1}"
+
+
 def create_usuario(db: Session, data: UsuarioCreate) -> Usuario:
-    """Crea un nuevo usuario validando unicidad de email y codigo_tecnico."""
-    _ensure_unique_fields(db, email=data.email, codigo_tecnico=data.codigo_tecnico)
+    """Crea un nuevo usuario validando unicidad de email y autogenerando codigo_tecnico si aplica."""
+    final_codigo_tecnico = data.codigo_tecnico
+    if data.rol == RolUsuario.TECNICO and not final_codigo_tecnico:
+        final_codigo_tecnico = _generate_next_codigo_tecnico(db)
+
+    _ensure_unique_fields(db, email=data.email, codigo_tecnico=final_codigo_tecnico)
 
     nuevo_usuario = Usuario(
         nombre_completo=data.nombre_completo,
         email=data.email,
         password_hash=get_password_hash(data.password),
         rol=data.rol,
-        codigo_tecnico=data.codigo_tecnico,
+        codigo_tecnico=final_codigo_tecnico,
         especialidad=data.especialidad,
         activo=data.activo,
     )

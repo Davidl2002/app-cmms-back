@@ -1,8 +1,9 @@
 import math
+import re
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import Select, func, not_, or_, select
+from sqlalchemy import Select, func, not_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -290,14 +291,34 @@ def get_activo_or_404(db: Session, activo_id: int) -> Activo:
     return activo
 
 
+def _generate_next_codigo_activo(db: Session, categoria_codigo: str | None) -> str:
+    """Autogenera códigos AF-<CAT>-NNNN secuenciales de forma segura ante concurrencia."""
+    db.execute(text("SELECT pg_advisory_xact_lock(200001)"))
+    cat = (categoria_codigo or "EQ").strip().upper() or "EQ"
+    prefix = f"AF-{cat}-"
+    existing_codes = db.scalars(
+        select(Activo.codigo_activo).where(Activo.codigo_activo.ilike(f"{prefix}%"))
+    ).all()
+    max_num = 0
+    for code in existing_codes:
+        m = re.search(r"(\d+)$", code or "")
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"{prefix}{max_num + 1:04d}"
+
+
 def create_activo(db: Session, data: ActivoCreate) -> Activo:
+    payload = data.model_dump()
+    if not payload.get("codigo_activo"):
+        payload["codigo_activo"] = _generate_next_codigo_activo(db, data.categoria_codigo)
+
     _validate_activo_references(
         db,
-        codigo_activo=data.codigo_activo,
+        codigo_activo=payload["codigo_activo"],
         categoria_codigo=data.categoria_codigo,
         ubicacion_codigo=data.ubicacion_codigo,
     )
-    activo = Activo(**data.model_dump())
+    activo = Activo(**payload)
     db.add(activo)
     db.commit()
     return get_activo_or_404(db, activo.id)
@@ -512,13 +533,31 @@ def get_plan_maestro_or_404(db: Session, tarea_id: int) -> PlanMaestroTarea:
     return tarea
 
 
+def _generate_next_codigo_pm(db: Session) -> str:
+    """Autogenera códigos PM-NNN secuenciales para tareas del Plan Maestro."""
+    db.execute(text("SELECT pg_advisory_xact_lock(200002)"))
+    existing_codes = db.scalars(
+        select(PlanMaestroTarea.codigo_tarea).where(PlanMaestroTarea.codigo_tarea.ilike("PM-%"))
+    ).all()
+    max_num = 0
+    for code in existing_codes:
+        m = re.search(r"(\d+)$", code or "")
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"PM-{max_num + 1:03d}"
+
+
 def create_plan_maestro_tarea(db: Session, data: PlanMaestroTareaCreate) -> PlanMaestroTarea:
+    payload = data.model_dump()
+    if not payload.get("codigo_tarea"):
+        payload["codigo_tarea"] = _generate_next_codigo_pm(db)
+
     _validate_plan_maestro_refs(
         db,
-        codigo_tarea=data.codigo_tarea,
+        codigo_tarea=payload["codigo_tarea"],
         activo_id=data.activo_id,
     )
-    tarea = PlanMaestroTarea(**data.model_dump())
+    tarea = PlanMaestroTarea(**payload)
     db.add(tarea)
     db.commit()
     return get_plan_maestro_or_404(db, tarea.id)

@@ -6,10 +6,11 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from jose import JWTError
 
 from app.core.config import settings
-from app.core.database import SessionLocal, check_db_connection
+from app.core.database import Base, SessionLocal, check_db_connection, engine
 from app.core.security import decode_access_token
 from app.core.storage import storage_service
 from app.core.ws_manager import ws_manager
+from app.modules.notificaciones.models import Notificacion
 from app.modules.activos.router import (
     activos_router,
     categorias_router,
@@ -19,6 +20,7 @@ from app.modules.activos.router import (
 from app.modules.auth.models import RolUsuario, Usuario
 from app.modules.auth.router import auth_router, usuarios_router
 from app.modules.bitacora.router import bitacora_router
+from app.modules.notificaciones.router import notificaciones_router
 from app.modules.ordenes_trabajo.router import ot_router
 from app.modules.planificacion.router import planificacion_router
 from app.modules.reportes.router import reportes_router
@@ -34,6 +36,15 @@ app = FastAPI(
     docs_url=f"{settings.API_V1_PREFIX}/docs",
     redoc_url=f"{settings.API_V1_PREFIX}/redoc",
 )
+
+
+@app.on_event("startup")
+def ensure_notificaciones_table() -> None:
+    """Garantiza que la tabla notificaciones exista incluso tras recrear el contenedor PostgreSQL."""
+    try:
+        Base.metadata.create_all(bind=engine, tables=[Notificacion.__table__])
+    except Exception:
+        pass
 
 app.add_middleware(
     CORSMiddleware,
@@ -160,6 +171,7 @@ api_v1_router.include_router(plan_maestro_router)
 api_v1_router.include_router(planificacion_router)
 api_v1_router.include_router(ot_router)
 api_v1_router.include_router(bitacora_router)
+api_v1_router.include_router(notificaciones_router)
 api_v1_router.include_router(reportes_router)
 app.include_router(api_v1_router)
 

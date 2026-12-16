@@ -11,6 +11,7 @@ from app.core.ws_manager import ws_manager
 from app.modules.activos.models import TipoMantenimiento
 from app.modules.activos.schemas import PaginatedResponse
 from app.modules.auth.models import RolUsuario, Usuario
+from app.modules.notificaciones.service import dispatch_and_persist_notifications
 from app.modules.ordenes_trabajo import service
 from app.modules.ordenes_trabajo.models import EstadoOT
 from app.modules.ordenes_trabajo.schemas import (
@@ -53,11 +54,7 @@ ot_router = APIRouter(
 
 
 async def _dispatch_ws_notifications(notifications: list[WsNotification]) -> None:
-    for item in notifications:
-        if item.target_user_ids:
-            await ws_manager.send_to_users(item.target_user_ids, item.payload)
-        if item.target_role:
-            await ws_manager.send_to_role(item.target_role, item.payload)
+    await dispatch_and_persist_notifications(notifications)
 
 
 # =========================================================

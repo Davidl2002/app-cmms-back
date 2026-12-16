@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # Seguridad JWT
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 480
+    JWT_EXPIRE_MINUTES: int = 10080
 
     # CORS Frontend
     FRONTEND_URL: str = "http://localhost:5173"
