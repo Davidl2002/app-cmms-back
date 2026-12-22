@@ -1,14 +1,20 @@
+import json
+import logging
 from typing import Any
 
 from fastapi import HTTPException, status
 from fastapi.concurrency import run_in_threadpool
+from pywebpush import WebPushException, webpush
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.ws_manager import ws_manager
 from app.modules.auth.models import RolUsuario, Usuario
-from app.modules.notificaciones.models import Notificacion
+from app.modules.notificaciones.models import Notificacion, PushSubscription
+
+logger = logging.getLogger(__name__)
 
 EVENT_TITLES: dict[str, str] = {
     "planificacion.tarea_asignada": "Nueva tarea asignada",
@@ -131,13 +137,116 @@ def _persist_notifications_sync(notifications: list[Any]) -> list[tuple[int, dic
     return to_send
 
 
+def _send_web_push_sync(to_send: list[tuple[int, dict[str, Any]]]) -> None:
+    """Envía notificaciones Web Push (VAPID) a los dispositivos suscritos de cada usuario."""
+    if not to_send or not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
+        return
+
+    uids = sorted({uid for uid, _ in to_send})
+    with SessionLocal() as db:
+        subs = list(
+            db.scalars(
+                select(PushSubscription).where(PushSubscription.usuario_id.in_(uids))
+            ).all()
+        )
+        if not subs:
+            return
+
+        subs_by_user: dict[int, list[PushSubscription]] = {}
+        for sub in subs:
+            subs_by_user.setdefault(sub.usuario_id, []).append(sub)
+
+        stale_ids: list[int] = []
+        for uid, enriched_payload in to_send:
+            user_subs = subs_by_user.get(uid, [])
+            if not user_subs:
+                continue
+            notif_data = enriched_payload.get("notificacion") or {}
+            notif_id = notif_data.get("id")
+            push_data = json.dumps(
+                {
+                    "title": notif_data.get("titulo") or "CMMS ANDESFOODS",
+                    "body": notif_data.get("mensaje")
+                    or "Abre el sistema CMMS ANDESFOODS para revisar el detalle.",
+                    "route": notif_data.get("ruta") or "/notificaciones",
+                    "notifId": notif_id,
+                    "tag": f"cmms-notif-{notif_id}" if notif_id else None,
+                }
+            )
+            for sub in user_subs:
+                try:
+                    webpush(
+                        subscription_info={
+                            "endpoint": sub.endpoint,
+                            "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
+                        },
+                        data=push_data,
+                        vapid_private_key=settings.VAPID_PRIVATE_KEY,
+                        vapid_claims={"sub": settings.VAPID_SUBJECT},
+                        ttl=86400,
+                    )
+                except WebPushException as exc:
+                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                    if status_code in (404, 410):
+                        stale_ids.append(sub.id)
+                    else:
+                        logger.warning("Error enviando Web Push a usuario %s: %s", uid, exc)
+                except Exception as exc:
+                    logger.warning("Fallo inesperado en Web Push para usuario %s: %s", uid, exc)
+
+        if stale_ids:
+            db.execute(delete(PushSubscription).where(PushSubscription.id.in_(stale_ids)))
+            db.commit()
+
+
 async def dispatch_and_persist_notifications(notifications: list[Any]) -> None:
-    """Persiste en BD (soporte offline) y despacha por WebSocket a conexiones activas."""
+    """Persiste en BD (soporte offline) y despacha por WebSocket y Web Push (VAPID)."""
     if not notifications:
         return
     to_send = await run_in_threadpool(_persist_notifications_sync, notifications)
     for uid, enriched_payload in to_send:
         await ws_manager.send_to_user(uid, enriched_payload)
+    await run_in_threadpool(_send_web_push_sync, to_send)
+
+
+def upsert_push_subscription(
+    db: Session,
+    usuario_id: int,
+    endpoint: str,
+    p256dh: str,
+    auth: str,
+    user_agent: str | None = None,
+) -> PushSubscription:
+    sub = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == endpoint))
+    if sub is None:
+        sub = PushSubscription(
+            usuario_id=usuario_id,
+            endpoint=endpoint,
+            p256dh=p256dh,
+            auth=auth,
+            user_agent=user_agent[:255] if user_agent else None,
+        )
+        db.add(sub)
+    else:
+        sub.usuario_id = usuario_id
+        sub.p256dh = p256dh
+        sub.auth = auth
+        if user_agent:
+            sub.user_agent = user_agent[:255]
+    db.commit()
+    db.refresh(sub)
+    return sub
+
+
+def delete_push_subscription(db: Session, usuario_id: int, endpoint: str) -> int:
+    res = db.execute(
+        delete(PushSubscription).where(
+            PushSubscription.usuario_id == usuario_id,
+            PushSubscription.endpoint == endpoint,
+        )
+    )
+    db.commit()
+    return int(res.rowcount or 0)
 
 
 def list_user_notificaciones(
