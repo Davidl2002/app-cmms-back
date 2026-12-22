@@ -155,7 +155,7 @@ async def create_orden_trabajo(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.get(
@@ -169,7 +169,7 @@ def get_orden_trabajo(
     db: DbDep,
 ) -> OrdenTrabajoDetalleResponse:
     ot = service.get_ot_or_404(db, ot_id)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.patch(
@@ -184,7 +184,7 @@ def update_orden_trabajo(
     db: DbDep,
 ) -> OrdenTrabajoDetalleResponse:
     ot = service.update_orden_trabajo(db, ot_id, payload, current_user)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.delete(
@@ -326,7 +326,7 @@ def iniciar_ot(
     db: DbDep,
 ) -> OrdenTrabajoDetalleResponse:
     ot = service.iniciar_ot(db, ot_id, current_user)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.post(
@@ -349,7 +349,7 @@ async def enviar_ot_a_aprobacion(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.post(
@@ -372,7 +372,7 @@ async def aprobar_ot(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.post(
@@ -395,7 +395,7 @@ async def verificar_y_cerrar_ot(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.post(
@@ -417,7 +417,7 @@ async def observar_ot(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)
 
 
 @ot_router.post(
@@ -440,4 +440,4 @@ async def reabrir_ot(
         current_user,
     )
     await _dispatch_ws_notifications(notifications)
-    return service.serialize_ot_detalle(ot)
+    return service.serialize_ot_detalle(ot, db)

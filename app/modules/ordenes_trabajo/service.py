@@ -114,7 +114,39 @@ def serialize_evidencia(evidencia: OTEvidencia) -> OTEvidenciaResponse:
     )
 
 
-def serialize_ot_detalle(ot: OrdenTrabajo) -> OrdenTrabajoDetalleResponse:
+def _get_ot_assigned_user_ids(db: Session, ot: OrdenTrabajo) -> list[int]:
+    """Recopila todos los usuario_id asignados a la OT (realizado_por_id + responsables de actividades vinculadas)."""
+    ids: list[int] = []
+    if ot.realizado_por_id is not None:
+        ids.append(ot.realizado_por_id)
+
+    pt_ids: set[int] = set()
+    if ot.planificacion_tarea_id is not None:
+        pt_ids.add(ot.planificacion_tarea_id)
+    for item in (ot.checklist_items or []):
+        if getattr(item, "planificacion_tarea_id", None) is not None:
+            pt_ids.add(item.planificacion_tarea_id)
+
+    if pt_ids:
+        tareas = db.scalars(
+            select(PlanificacionTarea)
+            .options(selectinload(PlanificacionTarea.responsables))
+            .where(PlanificacionTarea.id.in_(pt_ids))
+        ).all()
+        for t in tareas:
+            for u in (t.responsables or []):
+                if u.id not in ids:
+                    ids.append(u.id)
+    return ids
+
+
+def serialize_ot_detalle(ot: OrdenTrabajo, db: Session | None = None) -> OrdenTrabajoDetalleResponse:
+    asignados_ids: list[int] = []
+    if db is not None:
+        asignados_ids = _get_ot_assigned_user_ids(db, ot)
+    elif ot.realizado_por_id is not None:
+        asignados_ids = [ot.realizado_por_id]
+
     return OrdenTrabajoDetalleResponse(
         id=ot.id,
         codigo_ot=ot.codigo_ot,
@@ -152,6 +184,7 @@ def serialize_ot_detalle(ot: OrdenTrabajo) -> OrdenTrabajoDetalleResponse:
         ],
         evidencias=[serialize_evidencia(ev) for ev in ot.evidencias],
         historial=[OTHistorialResponse.model_validate(h) for h in ot.historial],
+        asignados_ids=asignados_ids,
     )
 
 
@@ -231,15 +264,9 @@ def _check_field_actor_permission(db: Session, ot: OrdenTrabajo, actor: Usuario)
             detail="Solo técnicos o jefatura de mantenimiento pueden ejecutar trabajo en una OT.",
         )
     if ot.realizado_por_id is not None and ot.realizado_por_id != actor.id:
-        # Si viene de una tarea planificada con múltiples técnicos N:M, permitir a los co-responsables
-        if ot.planificacion_tarea_id is not None:
-            plan_tarea = db.scalar(
-                select(PlanificacionTarea)
-                .options(selectinload(PlanificacionTarea.responsables))
-                .where(PlanificacionTarea.id == ot.planificacion_tarea_id)
-            )
-            if plan_tarea and any(u.id == actor.id for u in plan_tarea.responsables):
-                return
+        assigned_ids = _get_ot_assigned_user_ids(db, ot)
+        if actor.id in assigned_ids:
+            return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Esta Orden de Trabajo está asignada a otro técnico responsable.",
@@ -764,7 +791,7 @@ def update_orden_trabajo(
             )
     else:
         _check_field_actor_permission(db, ot, actor)
-        if "reporte_trabajo" in changes and actor.rol == RolUsuario.ADMIN and ot.realizado_por_id != actor.id:
+        if "reporte_trabajo" in changes and actor.rol == RolUsuario.ADMIN and actor.id not in _get_ot_assigned_user_ids(db, ot):
             if changes["reporte_trabajo"] != ot.reporte_trabajo:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -1211,10 +1238,11 @@ def enviar_ot_a_aprobacion(
                 f"La OT '{ot.codigo_ot}' no puede enviarse a aprobación desde el estado {ot.estado.value}."
             ),
         )
-    if actor.rol != RolUsuario.TECNICO and ot.realizado_por_id != actor.id:
+    assigned_ids = _get_ot_assigned_user_ids(db, ot)
+    if actor.rol != RolUsuario.TECNICO and actor.id not in assigned_ids:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cada rol es responsable de su propia firma: el técnico ejecutor debe firmar este paso.",
+            detail="Cada rol es responsable de su propia firma: el técnico o responsable asignado debe firmar este paso.",
         )
     _check_field_actor_permission(db, ot, actor)
 

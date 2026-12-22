@@ -308,5 +308,9 @@ class OrdenTrabajoDetalleResponse(BaseModel):
     checklist_items: list[OTChecklistItemResponse] = Field(default_factory=list)
     evidencias: list[OTEvidenciaResponse] = Field(default_factory=list)
     historial: list[OTHistorialResponse] = Field(default_factory=list)
+    asignados_ids: list[int] = Field(
+        default_factory=list,
+        description="IDs de todos los usuarios asignados a las actividades de la OT (técnicos y/o jefe).",
+    )
 
     model_config = ConfigDict(from_attributes=True)
