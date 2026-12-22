@@ -19,3 +19,21 @@ class NotificacionResponse(BaseModel):
 class NotificacionesBandejaResponse(BaseModel):
     unread_count: int
     items: list[NotificacionResponse]
+
+
+class VapidPublicKeyResponse(BaseModel):
+    public_key: str
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubscriptionIn(BaseModel):
+    endpoint: str
+    keys: PushSubscriptionKeys
+
+
+class PushUnsubscribeIn(BaseModel):
+    endpoint: str

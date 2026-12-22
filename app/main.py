@@ -12,7 +12,7 @@ from app.core.database import Base, SessionLocal, check_db_connection, engine
 from app.core.security import decode_access_token
 from app.core.storage import storage_service
 from app.core.ws_manager import ws_manager
-from app.modules.notificaciones.models import Notificacion
+from app.modules.notificaciones.models import Notificacion, PushSubscription
 from app.modules.ordenes_trabajo.models import OTHistorialCambio
 from app.modules.activos.router import (
     activos_router,
@@ -47,7 +47,7 @@ def ensure_runtime_schema() -> None:
     try:
         Base.metadata.create_all(
             bind=engine,
-            tables=[Notificacion.__table__, OTHistorialCambio.__table__],
+            tables=[Notificacion.__table__, PushSubscription.__table__, OTHistorialCambio.__table__],
         )
         with engine.begin() as conn:
             conn.execute(

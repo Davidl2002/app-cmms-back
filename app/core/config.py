@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     # CORS Frontend
     FRONTEND_URL: str = "http://localhost:5173"
 
+    # Web Push (VAPID)
+    VAPID_PUBLIC_KEY: str = ""
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = "mailto:admin.mtto@andesfoods.ec"
+
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),
         env_file_encoding="utf-8",
