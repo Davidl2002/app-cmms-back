@@ -121,6 +121,34 @@ def download_planificacion_id_excel(
 # 2. ORDEN DE TRABAJO CON FOTOS Y FIRMAS (RM-OTC-01)
 # =========================================================
 @reportes_router.get(
+    "/ot/lote/pdf",
+    summary="Exportar múltiples Órdenes de Trabajo (RM-OTC-01) en un solo PDF",
+)
+def download_ot_lote_pdf(
+    ot_ids: Annotated[str, Query(description="IDs de OTs separados por coma")],
+    _current_user: AuthUserDep,
+    db: DbDep,
+) -> Response:
+    parsed = [int(x.strip()) for x in ot_ids.split(",") if x.strip().isdigit()]
+    content, filename = service.export_ordenes_trabajo_lote(db, ot_ids=parsed, formato="pdf")
+    return _file_response(content, filename, PDF_MIME)
+
+
+@reportes_router.get(
+    "/ot/lote/excel",
+    summary="Exportar múltiples Órdenes de Trabajo (RM-OTC-01) en un libro Excel (una pestaña por OT)",
+)
+def download_ot_lote_excel(
+    ot_ids: Annotated[str, Query(description="IDs de OTs separados por coma")],
+    _current_user: AuthUserDep,
+    db: DbDep,
+) -> Response:
+    parsed = [int(x.strip()) for x in ot_ids.split(",") if x.strip().isdigit()]
+    content, filename = service.export_ordenes_trabajo_lote(db, ot_ids=parsed, formato="excel")
+    return _file_response(content, filename, XLSX_MIME)
+
+
+@reportes_router.get(
     "/ot/{ot_id}/pdf",
     summary="Exportar Orden de Trabajo (RM-OTC-01) en PDF con fotos de MinIO y firmas digitales",
 )
@@ -154,7 +182,7 @@ def download_ot_excel(
     summary="Exportar Bitácora de Mantenimiento (RM-BTM-01) en PDF filtrada por fechas, semana o equipo",
 )
 def download_bitacora_pdf(
-    _current_user: ReportUserDep,
+    _current_user: AuthUserDep,
     db: DbDep,
     anio: Annotated[int | None, Query(ge=2020, le=2100)] = None,
     numero_semana: Annotated[int | None, Query(ge=1, le=53)] = None,
@@ -167,6 +195,10 @@ def download_bitacora_pdf(
         bool,
         Query(description="Incrustar anexo fotográfico descargado desde MinIO"),
     ] = True,
+    ids: Annotated[
+        str | None,
+        Query(description="IDs separados por coma para exportar solo registros seleccionados"),
+    ] = None,
 ) -> Response:
     content, filename = service.export_bitacora(
         db,
@@ -179,6 +211,7 @@ def download_bitacora_pdf(
         prioridad=prioridad,
         estado=estado,
         incluir_evidencias=incluir_evidencias,
+        ids=ids,
     )
     return _file_response(content, filename, PDF_MIME)
 
@@ -188,7 +221,7 @@ def download_bitacora_pdf(
     summary="Exportar Bitácora de Mantenimiento (RM-BTM-01) en Excel filtrada por fechas, semana o equipo",
 )
 def download_bitacora_excel(
-    _current_user: ReportUserDep,
+    _current_user: AuthUserDep,
     db: DbDep,
     anio: Annotated[int | None, Query(ge=2020, le=2100)] = None,
     numero_semana: Annotated[int | None, Query(ge=1, le=53)] = None,
@@ -201,6 +234,10 @@ def download_bitacora_excel(
         bool,
         Query(description="Incluir pestaña con fotografías incrustadas desde MinIO"),
     ] = True,
+    ids: Annotated[
+        str | None,
+        Query(description="IDs separados por coma para exportar solo registros seleccionados"),
+    ] = None,
 ) -> Response:
     content, filename = service.export_bitacora(
         db,
@@ -213,5 +250,76 @@ def download_bitacora_excel(
         prioridad=prioridad,
         estado=estado,
         incluir_evidencias=incluir_evidencias,
+        ids=ids,
+    )
+    return _file_response(content, filename, XLSX_MIME)
+
+
+# =========================================================
+# 4. REPORTE POR TÉCNICOS (HORAS Y TAREAS)
+# =========================================================
+@reportes_router.get(
+    "/tecnicos",
+    summary="Resumen de tareas y horas trabajadas por técnico/responsable",
+)
+def get_reporte_tecnicos_json(
+    _current_user: AuthUserDep,
+    db: DbDep,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+    tecnico_id: Annotated[int | None, Query(ge=1)] = None,
+    tecnico_ids: Annotated[str | None, Query(description="IDs separados por coma")] = None,
+) -> dict:
+    return service.get_reporte_tecnicos(
+        db,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        tecnico_id=tecnico_id,
+        tecnico_ids=tecnico_ids,
+    )
+
+
+@reportes_router.get(
+    "/tecnicos/pdf",
+    summary="Exportar reporte de horas y tareas por técnico en PDF",
+)
+def download_reporte_tecnicos_pdf(
+    _current_user: AuthUserDep,
+    db: DbDep,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+    tecnico_id: Annotated[int | None, Query(ge=1)] = None,
+    tecnico_ids: Annotated[str | None, Query(description="IDs separados por coma")] = None,
+) -> Response:
+    content, filename = service.export_tecnicos_report(
+        db,
+        formato="pdf",
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        tecnico_id=tecnico_id,
+        tecnico_ids=tecnico_ids,
+    )
+    return _file_response(content, filename, PDF_MIME)
+
+
+@reportes_router.get(
+    "/tecnicos/excel",
+    summary="Exportar reporte de horas y tareas por técnico en Excel",
+)
+def download_reporte_tecnicos_excel(
+    _current_user: AuthUserDep,
+    db: DbDep,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+    tecnico_id: Annotated[int | None, Query(ge=1)] = None,
+    tecnico_ids: Annotated[str | None, Query(description="IDs separados por coma")] = None,
+) -> Response:
+    content, filename = service.export_tecnicos_report(
+        db,
+        formato="excel",
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        tecnico_id=tecnico_id,
+        tecnico_ids=tecnico_ids,
     )
     return _file_response(content, filename, XLSX_MIME)

@@ -80,6 +80,9 @@ def serialize_bitacora_detalle(registro: BitacoraMantenimiento) -> BitacoraDetal
         fecha_inicio=registro.fecha_inicio,
         fecha_fin=registro.fecha_fin,
         tiempo_empleado_min=registro.tiempo_empleado_min,
+        tiempo_acumulado_seg=registro.tiempo_acumulado_seg,
+        inicio_tramo_at=registro.inicio_tramo_at,
+        en_pausa=registro.en_pausa,
         ot_id=registro.ot_id,
         observaciones=registro.observaciones,
         registrado_por_id=registro.registrado_por_id,
@@ -313,6 +316,9 @@ def list_bitacora(
             fecha_inicio=r.fecha_inicio,
             fecha_fin=r.fecha_fin,
             tiempo_empleado_min=r.tiempo_empleado_min,
+            tiempo_acumulado_seg=r.tiempo_acumulado_seg,
+            inicio_tramo_at=r.inicio_tramo_at,
+            en_pausa=r.en_pausa,
             ot_id=r.ot_id,
             observaciones=r.observaciones,
             registrado_por_id=r.registrado_por_id,
@@ -357,6 +363,7 @@ def create_bitacora(
     responsables = _resolve_responsables(db, resp_ids)
 
     assert data.fecha_inicio is not None and data.anio is not None and data.numero_semana is not None
+    now = datetime.now(timezone.utc)
     registro = BitacoraMantenimiento(
         anio=data.anio,
         numero_semana=data.numero_semana,
@@ -371,6 +378,9 @@ def create_bitacora(
         fecha_inicio=data.fecha_inicio,
         fecha_fin=data.fecha_fin,
         tiempo_empleado_min=data.tiempo_empleado_min,
+        tiempo_acumulado_seg=0,
+        inicio_tramo_at=now if data.estado == EstadoTarea.EN_PROCESO else None,
+        en_pausa=False,
         observaciones=data.observaciones,
         registrado_por_id=actor.id,
         responsables=responsables,
@@ -451,9 +461,117 @@ def update_bitacora(
         if resp_ids is not None:
             registro.responsables = _resolve_responsables(db, resp_ids)
 
+    target_estado = changes.get("estado", registro.estado)
+    if target_estado == EstadoTarea.COMPLETADA and not registro.evidencias:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Debes subir o tomar por lo menos una fotografía antes de marcar este registro como COMPLETADA.",
+        )
+
+    now = datetime.now(timezone.utc)
+    if "estado" in changes and changes["estado"] != registro.estado:
+        if changes["estado"] == EstadoTarea.EN_PROCESO:
+            registro.en_pausa = False
+            registro.inicio_tramo_at = now
+        elif changes["estado"] == EstadoTarea.COMPLETADA:
+            if registro.inicio_tramo_at is not None and not registro.en_pausa:
+                delta = int((now - registro.inicio_tramo_at).total_seconds())
+                if delta > 0:
+                    registro.tiempo_acumulado_seg += delta
+            registro.inicio_tramo_at = None
+            registro.en_pausa = False
+            if registro.fecha_fin is None and "fecha_fin" not in changes:
+                registro.fecha_fin = date.today()
+            if (
+                "tiempo_empleado_min" not in changes
+                and registro.tiempo_empleado_min is None
+                and registro.tiempo_acumulado_seg > 0
+            ):
+                registro.tiempo_empleado_min = max(
+                    1, int(round(registro.tiempo_acumulado_seg / 60.0))
+                )
+
     for field, value in changes.items():
         setattr(registro, field, value)
 
+    db.commit()
+    return get_bitacora_or_404(db, registro.id)
+
+
+def iniciar_bitacora(db: Session, bitacora_id: int, actor: Usuario) -> BitacoraMantenimiento:
+    registro = get_bitacora_or_404(db, bitacora_id)
+    _check_bitacora_edit_permission(registro, actor)
+    if registro.estado == EstadoTarea.COMPLETADA:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El registro ya se encuentra COMPLETADO.",
+        )
+    registro.estado = EstadoTarea.EN_PROCESO
+    registro.en_pausa = False
+    if registro.inicio_tramo_at is None:
+        registro.inicio_tramo_at = datetime.now(timezone.utc)
+    db.commit()
+    return get_bitacora_or_404(db, registro.id)
+
+
+def pausar_bitacora(db: Session, bitacora_id: int, actor: Usuario) -> BitacoraMantenimiento:
+    registro = get_bitacora_or_404(db, bitacora_id)
+    _check_bitacora_edit_permission(registro, actor)
+    if registro.estado != EstadoTarea.EN_PROCESO:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se puede pausar un registro EN_PROCESO.",
+        )
+    if registro.en_pausa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El temporizador ya se encuentra en pausa.",
+        )
+    now = datetime.now(timezone.utc)
+    if registro.inicio_tramo_at is not None:
+        delta = int((now - registro.inicio_tramo_at).total_seconds())
+        if delta > 0:
+            registro.tiempo_acumulado_seg += delta
+    registro.inicio_tramo_at = None
+    registro.en_pausa = True
+    db.commit()
+    return get_bitacora_or_404(db, registro.id)
+
+
+def reanudar_bitacora(db: Session, bitacora_id: int, actor: Usuario) -> BitacoraMantenimiento:
+    registro = get_bitacora_or_404(db, bitacora_id)
+    _check_bitacora_edit_permission(registro, actor)
+    if registro.estado != EstadoTarea.EN_PROCESO or not registro.en_pausa:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se puede reanudar un registro EN_PROCESO que esté en pausa.",
+        )
+    registro.en_pausa = False
+    registro.inicio_tramo_at = datetime.now(timezone.utc)
+    db.commit()
+    return get_bitacora_or_404(db, registro.id)
+
+
+def completar_bitacora(db: Session, bitacora_id: int, actor: Usuario) -> BitacoraMantenimiento:
+    registro = get_bitacora_or_404(db, bitacora_id)
+    _check_bitacora_edit_permission(registro, actor)
+    if not registro.evidencias:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Debes subir o tomar por lo menos una fotografía antes de marcar este registro como COMPLETADA.",
+        )
+    now = datetime.now(timezone.utc)
+    if registro.inicio_tramo_at is not None and not registro.en_pausa:
+        delta = int((now - registro.inicio_tramo_at).total_seconds())
+        if delta > 0:
+            registro.tiempo_acumulado_seg += delta
+    registro.inicio_tramo_at = None
+    registro.en_pausa = False
+    registro.estado = EstadoTarea.COMPLETADA
+    if registro.fecha_fin is None:
+        registro.fecha_fin = date.today()
+    if registro.tiempo_empleado_min is None and registro.tiempo_acumulado_seg > 0:
+        registro.tiempo_empleado_min = max(1, int(round(registro.tiempo_acumulado_seg / 60.0)))
     db.commit()
     return get_bitacora_or_404(db, registro.id)
 

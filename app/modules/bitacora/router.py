@@ -164,6 +164,62 @@ def update_bitacora(
     return service.serialize_bitacora_detalle(registro)
 
 
+@bitacora_router.post(
+    "/{bitacora_id}/iniciar",
+    response_model=BitacoraDetalleResponse,
+    summary="Iniciar temporizador de trabajo en bitácora (EN_PROCESO)",
+)
+def iniciar_bitacora(
+    bitacora_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> BitacoraDetalleResponse:
+    registro = service.iniciar_bitacora(db, bitacora_id, current_user)
+    return service.serialize_bitacora_detalle(registro)
+
+
+@bitacora_router.post(
+    "/{bitacora_id}/pausar",
+    response_model=BitacoraDetalleResponse,
+    summary="Pausar temporizador de trabajo en bitácora acumulando el tramo",
+)
+def pausar_bitacora(
+    bitacora_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> BitacoraDetalleResponse:
+    registro = service.pausar_bitacora(db, bitacora_id, current_user)
+    return service.serialize_bitacora_detalle(registro)
+
+
+@bitacora_router.post(
+    "/{bitacora_id}/reanudar",
+    response_model=BitacoraDetalleResponse,
+    summary="Reanudar temporizador de trabajo en bitácora",
+)
+def reanudar_bitacora(
+    bitacora_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> BitacoraDetalleResponse:
+    registro = service.reanudar_bitacora(db, bitacora_id, current_user)
+    return service.serialize_bitacora_detalle(registro)
+
+
+@bitacora_router.post(
+    "/{bitacora_id}/completar",
+    response_model=BitacoraDetalleResponse,
+    summary="Completar registro de bitácora (requiere al menos 1 fotografía)",
+)
+def completar_bitacora(
+    bitacora_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> BitacoraDetalleResponse:
+    registro = service.completar_bitacora(db, bitacora_id, current_user)
+    return service.serialize_bitacora_detalle(registro)
+
+
 @bitacora_router.delete(
     "/{bitacora_id}",
     status_code=status.HTTP_204_NO_CONTENT,
