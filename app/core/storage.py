@@ -90,6 +90,10 @@ class StorageService:
             ExpiresIn=expires_in or self.default_expires,
         )
 
+    def get_object_response(self, object_key: str):
+        """Obtiene el objeto completo desde MinIO/S3 (incluye Body y ContentType)."""
+        return self._client.get_object(Bucket=self.bucket, Key=object_key)
+
     def download_bytes(self, object_key: str) -> bytes:
         """Descarga los bytes de un objeto (útil para incrustar fotos en reportes PDF/Excel)."""
         response = self._client.get_object(Bucket=self.bucket, Key=object_key)
