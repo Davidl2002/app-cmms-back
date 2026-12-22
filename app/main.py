@@ -5,15 +5,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from jose import JWTError
 
-from sqlalchemy import text
-
+from app.core.bootstrap import bootstrap_database
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, check_db_connection, engine
+from app.core.database import SessionLocal, check_db_connection, engine
 from app.core.security import decode_access_token
 from app.core.storage import storage_service
 from app.core.ws_manager import ws_manager
-from app.modules.notificaciones.models import Notificacion, PushSubscription
-from app.modules.ordenes_trabajo.models import OTHistorialCambio
 from app.modules.activos.router import (
     activos_router,
     categorias_router,
@@ -43,36 +40,9 @@ app = FastAPI(
 
 @app.on_event("startup")
 def ensure_runtime_schema() -> None:
-    """Garantiza tablas y columnas de soporte (notificaciones, firmas de OT e historial)."""
+    """Garantiza ENUMs, todas las tablas del esquema, columnas de soporte y usuarios base."""
     try:
-        Base.metadata.create_all(
-            bind=engine,
-            tables=[Notificacion.__table__, PushSubscription.__table__, OTHistorialCambio.__table__],
-        )
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "ALTER TABLE ordenes_trabajo "
-                    "ADD COLUMN IF NOT EXISTS firma_realizado_img TEXT, "
-                    "ADD COLUMN IF NOT EXISTS firma_aprobado_img TEXT, "
-                    "ADD COLUMN IF NOT EXISTS firma_verificado_img TEXT"
-                )
-            )
-            conn.execute(
-                text(
-                    "ALTER TABLE ot_tareas_checklist "
-                    "ADD COLUMN IF NOT EXISTS planificacion_tarea_id INTEGER "
-                    "REFERENCES planificacion_tareas(id) ON DELETE SET NULL"
-                )
-            )
-            conn.execute(
-                text(
-                    "ALTER TABLE bitacora_mantenimiento "
-                    "ADD COLUMN IF NOT EXISTS tiempo_acumulado_seg INTEGER NOT NULL DEFAULT 0, "
-                    "ADD COLUMN IF NOT EXISTS inicio_tramo_at TIMESTAMPTZ, "
-                    "ADD COLUMN IF NOT EXISTS en_pausa BOOLEAN NOT NULL DEFAULT FALSE"
-                )
-            )
+        bootstrap_database(engine)
     except Exception:
         pass
 
