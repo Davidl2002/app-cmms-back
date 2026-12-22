@@ -12,6 +12,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import (
     Image as RLImage,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -463,27 +464,16 @@ def build_planificacion_pdf(semana: Any) -> bytes:
 # =========================================================
 # 2. PDF ORDEN DE TRABAJO CON FOTOS Y FIRMAS (RM-OTC-01)
 # =========================================================
-def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
-    buf = io.BytesIO()
-    page_size = A4
-    margin = 26.0
-    total_w = page_size[0] - (margin * 2)
-    styles = _build_styles()
-
-    doc = SimpleDocTemplate(
-        buf,
-        pagesize=page_size,
-        leftMargin=margin,
-        rightMargin=margin,
-        topMargin=margin,
-        bottomMargin=32.0,
-        title=f"RM-OTC-01_{ot.codigo_ot}",
-    )
-
+def _append_ot_story(
+    story: list[Any],
+    styles: dict[str, ParagraphStyle],
+    total_w: float,
+    ot: Any,
+    evidencias_bytes: dict[int, bytes | None],
+) -> None:
     estado_str = getattr(ot.estado, "value", str(ot.estado))
     tipo_str = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento))
 
-    story: list[Any] = []
     story.append(
         _official_header_table(
             styles=styles,
@@ -801,6 +791,52 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     )
     story.append(sig_table)
 
+
+def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
+    buf = io.BytesIO()
+    page_size = A4
+    margin = 26.0
+    total_w = page_size[0] - (margin * 2)
+    styles = _build_styles()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=page_size,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=32.0,
+        title=f"RM-OTC-01_{ot.codigo_ot}",
+    )
+    story: list[Any] = []
+    _append_ot_story(story, styles, total_w, ot, evidencias_bytes)
+    doc.build(
+        story,
+        onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+        onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+    )
+    return buf.getvalue()
+
+
+def build_ot_lote_pdf(bundle: list[tuple[Any, dict[int, bytes | None]]]) -> bytes:
+    buf = io.BytesIO()
+    page_size = A4
+    margin = 26.0
+    total_w = page_size[0] - (margin * 2)
+    styles = _build_styles()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=page_size,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=32.0,
+        title="RM-OTC-01_Lote_OTs",
+    )
+    story: list[Any] = []
+    for idx, (ot, ev_bytes) in enumerate(bundle):
+        if idx > 0:
+            story.append(PageBreak())
+        _append_ot_story(story, styles, total_w, ot, ev_bytes)
     doc.build(
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
@@ -985,5 +1021,103 @@ def build_bitacora_pdf(
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-BTM-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-BTM-01"),
+    )
+    return buf.getvalue()
+
+
+# =========================================================
+# 4. PDF REPORTE POR TÉCNICOS (HORAS Y TAREAS)
+# =========================================================
+def build_tecnicos_pdf(data: dict[str, Any]) -> bytes:
+    buf = io.BytesIO()
+    page_size = landscape(A4)
+    margin = 26.0
+    total_w = page_size[0] - (margin * 2)
+    styles = _build_styles()
+
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=page_size,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=30.0,
+        title="Reporte_Tecnicos_Horas_Tareas",
+    )
+
+    f_desde = data.get("fecha_desde") or "Inicio"
+    f_hasta = data.get("fecha_hasta") or "Hoy"
+    story: list[Any] = [
+        _official_header_table(
+            styles=styles,
+            codigo_formato="KPI-TEC-01",
+            titulo="REPORTE DE PRODUCTIVIDAD POR TÉCNICO (HORAS Y TAREAS)",
+            subtitulo=f"Período: {f_desde} al {f_hasta}",
+            total_width=total_w,
+        ),
+        Spacer(1, 10),
+    ]
+
+    headers = [
+        Paragraph("Código / Técnico", styles["th"]),
+        Paragraph("Rol", styles["th"]),
+        Paragraph("Planificación (Comp/Tot)", styles["th"]),
+        Paragraph("Bitácora (Comp/Tot)", styles["th"]),
+        Paragraph("OTs (Cerr/Tot)", styles["th"]),
+        Paragraph("Total Tareas", styles["th"]),
+        Paragraph("Horas Trabajadas", styles["th"]),
+        Paragraph("Cumplimiento", styles["th"]),
+    ]
+    rows: list[list[Any]] = [headers]
+    items = data.get("items") or []
+    if not items:
+        rows.append([Paragraph("Sin registros.", styles["td_center"]), "", "", "", "", "", "", ""])
+    else:
+        for r in items:
+            cod = f"{r['codigo_tecnico']} · " if r.get("codigo_tecnico") else ""
+            rows.append(
+                [
+                    Paragraph(f"<b>{_safe_text(cod + r['nombre_completo'])}</b>", styles["td"]),
+                    Paragraph(_safe_text(r["rol"]), styles["td_center"]),
+                    Paragraph(f"{r['plan_completadas']} / {r['plan_total']}", styles["td_center"]),
+                    Paragraph(f"{r['bitacora_completadas']} / {r['bitacora_total']}", styles["td_center"]),
+                    Paragraph(f"{r['ots_cerradas']} / {r['ots_total']}", styles["td_center"]),
+                    Paragraph(f"<b>{r['total_completadas']} / {r['total_tareas']}</b>", styles["td_center"]),
+                    Paragraph(f"<b>{r['total_horas']} h</b> ({r['total_minutos']} min)", styles["td_center"]),
+                    Paragraph(f"<b>{r['cumplimiento_pct']}%</b>", styles["td_center"]),
+                ]
+            )
+
+    tbl = Table(
+        rows,
+        colWidths=[
+            total_w * 0.24,
+            total_w * 0.09,
+            total_w * 0.12,
+            total_w * 0.12,
+            total_w * 0.11,
+            total_w * 0.11,
+            total_w * 0.12,
+            total_w * 0.09,
+        ],
+        repeatRows=1,
+    )
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 5),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
+            ]
+        )
+    )
+    story.append(tbl)
+
+    doc.build(
+        story,
+        onFirstPage=lambda c, d: _draw_page_footer(c, d, "KPI-TEC-01"),
+        onLaterPages=lambda c, d: _draw_page_footer(c, d, "KPI-TEC-01"),
     )
     return buf.getvalue()

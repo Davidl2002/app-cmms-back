@@ -65,6 +65,14 @@ def ensure_runtime_schema() -> None:
                     "REFERENCES planificacion_tareas(id) ON DELETE SET NULL"
                 )
             )
+            conn.execute(
+                text(
+                    "ALTER TABLE bitacora_mantenimiento "
+                    "ADD COLUMN IF NOT EXISTS tiempo_acumulado_seg INTEGER NOT NULL DEFAULT 0, "
+                    "ADD COLUMN IF NOT EXISTS inicio_tramo_at TIMESTAMPTZ, "
+                    "ADD COLUMN IF NOT EXISTS en_pausa BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )
     except Exception:
         pass
 

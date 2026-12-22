@@ -198,6 +198,9 @@ class BitacoraResumenResponse(BaseModel):
     fecha_inicio: date
     fecha_fin: date | None
     tiempo_empleado_min: int | None
+    tiempo_acumulado_seg: int = 0
+    inicio_tramo_at: datetime | None = None
+    en_pausa: bool = False
     ot_id: int | None
     observaciones: str | None
     registrado_por_id: int
@@ -227,6 +230,9 @@ class BitacoraDetalleResponse(BaseModel):
     fecha_inicio: date
     fecha_fin: date | None
     tiempo_empleado_min: int | None
+    tiempo_acumulado_seg: int = 0
+    inicio_tramo_at: datetime | None = None
+    en_pausa: bool = False
     ot_id: int | None
     observaciones: str | None
     registrado_por_id: int
