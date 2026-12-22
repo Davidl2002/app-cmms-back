@@ -235,11 +235,11 @@ def build_planificacion_excel(semana: Any) -> bytes:
 # =========================================================
 # 2. EXCEL ORDEN DE TRABAJO CON FOTOS INCRUSTADAS (RM-OTC-01)
 # =========================================================
-def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
-    wb = Workbook()
-    ws = wb.active
-    ws.title = ot.codigo_ot[:31]
-
+def _populate_ot_sheet(
+    ws: Any,
+    ot: Any,
+    evidencias_bytes: dict[int, bytes | None],
+) -> None:
     estado_val = getattr(ot.estado, "value", str(ot.estado))
     tipo_val = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento))
 
@@ -439,6 +439,23 @@ def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(idx)].width = w
 
+
+def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = ot.codigo_ot[:31]
+    _populate_ot_sheet(ws, ot, evidencias_bytes)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def build_ot_lote_excel(bundle: list[tuple[Any, dict[int, bytes | None]]]) -> bytes:
+    wb = Workbook()
+    for idx, (ot, ev_bytes) in enumerate(bundle):
+        ws = wb.active if idx == 0 else wb.create_sheet()
+        ws.title = ot.codigo_ot[:31]
+        _populate_ot_sheet(ws, ot, ev_bytes)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -569,6 +586,72 @@ def build_bitacora_excel(
             if xl_img is not None:
                 ws_ev.add_image(xl_img, f"A{er}")
             er += 1
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+# =========================================================
+# 4. EXCEL REPORTE POR TÉCNICOS (HORAS Y TAREAS)
+# =========================================================
+def build_tecnicos_excel(data: dict[str, Any]) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tecnicos_Horas_Tareas"
+
+    f_desde = data.get("fecha_desde") or "Inicio"
+    f_hasta = data.get("fecha_hasta") or "Hoy"
+    _apply_official_banner(
+        ws=ws,
+        total_cols=8,
+        codigo_formato="KPI-TEC-01",
+        titulo="REPORTE DE PRODUCTIVIDAD POR TÉCNICO (HORAS Y TAREAS)",
+        subtitulo=f"Período: {f_desde} al {f_hasta}",
+    )
+
+    headers = [
+        "Código",
+        "Nombre Completo",
+        "Rol",
+        "Planificación (Comp/Tot)",
+        "Bitácora (Comp/Tot)",
+        "OTs (Cerr/Tot)",
+        "Total Horas",
+        "Cumplimiento (%)",
+    ]
+    ws.row_dimensions[4].height = 24
+    for c_idx, h in enumerate(headers, start=1):
+        c = ws.cell(row=4, column=c_idx, value=h)
+        c.font = FONT_WHITE_BOLD
+        c.fill = FILL_NAVY
+        c.alignment = ALIGN_CENTER
+        c.border = GRID_BORDER
+
+    r_idx = 5
+    for r in data.get("items") or []:
+        ws.row_dimensions[r_idx].height = 22
+        vals = [
+            r.get("codigo_tecnico") or "—",
+            r["nombre_completo"],
+            r["rol"],
+            f"{r['plan_completadas']} / {r['plan_total']}",
+            f"{r['bitacora_completadas']} / {r['bitacora_total']}",
+            f"{r['ots_cerradas']} / {r['ots_total']}",
+            r["total_horas"],
+            r["cumplimiento_pct"],
+        ]
+        for c_idx, v in enumerate(vals, start=1):
+            c = ws.cell(row=r_idx, column=c_idx, value=v)
+            c.font = FONT_BOLD if c_idx in (2, 7, 8) else FONT_NORMAL
+            c.alignment = ALIGN_LEFT if c_idx == 2 else ALIGN_CENTER
+            c.border = GRID_BORDER
+            if r_idx % 2 == 0:
+                c.fill = FILL_ZEBRA
+        r_idx += 1
+
+    for idx, w in enumerate([12, 30, 12, 22, 20, 16, 14, 16], start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
 
     out = io.BytesIO()
     wb.save(out)
