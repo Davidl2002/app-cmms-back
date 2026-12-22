@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, FastAPI, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from jose import JWTError
@@ -55,6 +55,37 @@ app.add_middleware(
 )
 
 api_v1_router = APIRouter(prefix=settings.API_V1_PREFIX)
+
+
+@api_v1_router.get(
+    "/storage/archivo",
+    tags=["Infraestructura"],
+    summary="Servir evidencia almacenada en S3/Backblaze B2 (respaldo compatible móvil)",
+)
+def get_storage_archivo(
+    key: str = Query(..., min_length=3),
+    token: str = Query(..., min_length=10),
+) -> Response:
+    try:
+        decode_access_token(token)
+    except JWTError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido") from exc
+
+    if ".." in key or key.startswith("/"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Clave inválida")
+
+    try:
+        obj = storage_service.get_object_response(key)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Archivo no encontrado") from exc
+
+    content = obj["Body"].read()
+    content_type = obj.get("ContentType") or "application/octet-stream"
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @api_v1_router.get(
