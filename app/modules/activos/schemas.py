@@ -130,7 +130,12 @@ class CategoriaActivoResponse(BaseModel):
 # ACTIVOS
 # =========================================================
 class ActivoCreate(BaseModel):
-    codigo_activo: str = Field(..., min_length=2, max_length=30, examples=["AF-EQ-0082"])
+    codigo_activo: str | None = Field(
+        default=None,
+        max_length=30,
+        examples=["AF-EQ-0082"],
+        description="Si se omite o viene vacío, se autogenera como AF-<CAT>-NNNN.",
+    )
     nombre: str = Field(..., min_length=2, max_length=150)
     tipo_activo: str = Field(default="EQUIPO", min_length=2, max_length=50)
     categoria_codigo: str | None = Field(default=None, max_length=10)
@@ -145,8 +150,12 @@ class ActivoCreate(BaseModel):
 
     @field_validator("codigo_activo")
     @classmethod
-    def clean_codigo_activo(cls, value: str) -> str:
+    def clean_codigo_activo(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip().upper()
+        if not cleaned:
+            return None
         if len(cleaned) < 2:
             raise ValueError("El código del activo debe tener al menos 2 caracteres.")
         return cleaned
@@ -260,7 +269,12 @@ class ActivoResponse(BaseModel):
 # PLAN MAESTRO DE TAREAS
 # =========================================================
 class PlanMaestroTareaCreate(BaseModel):
-    codigo_tarea: str = Field(..., min_length=2, max_length=20, examples=["PM-124"])
+    codigo_tarea: str | None = Field(
+        default=None,
+        max_length=20,
+        examples=["PM-125"],
+        description="Si se omite o viene vacío, se autogenera secuencialmente como PM-NNN.",
+    )
     activo_id: int = Field(..., ge=1)
     actividad: str = Field(..., min_length=3)
     tipo_mantenimiento: TipoMantenimiento = TipoMantenimiento.PREVENTIVO
@@ -278,7 +292,19 @@ class PlanMaestroTareaCreate(BaseModel):
     grupo_ot: str | None = Field(default=None, max_length=20)
     estado: str = Field(default="VALIDADO", min_length=2, max_length=20)
 
-    @field_validator("codigo_tarea", "frecuencia", "estado")
+    @field_validator("codigo_tarea")
+    @classmethod
+    def clean_optional_codigo_tarea(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not cleaned:
+            return None
+        if len(cleaned) < 2:
+            raise ValueError("El código de tarea debe tener al menos 2 caracteres.")
+        return cleaned
+
+    @field_validator("frecuencia", "estado")
     @classmethod
     def clean_upper_required(cls, value: str) -> str:
         cleaned = value.strip().upper()

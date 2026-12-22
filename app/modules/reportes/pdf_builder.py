@@ -1,5 +1,7 @@
+import base64
 from datetime import date, datetime, timedelta, timezone
 import io
+from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -18,14 +20,37 @@ from reportlab.platypus import (
 )
 
 EC_TZ = timezone(timedelta(hours=-5))
+LOGO_PATH = Path(__file__).resolve().parents[2] / "assets" / "logo_andesfoods.png"
 
-NAVY = colors.HexColor("#0F2942")
-SLATE = colors.HexColor("#334155")
-LIGHT_BG = colors.HexColor("#F1F5F9")
-ACCENT_BG = colors.HexColor("#E0F2FE")
-BORDER_GRAY = colors.HexColor("#CBD5E1")
+NAVY = colors.HexColor("#D91E1E")        # Rojo corporativo ANDESFOODS
+SLATE = colors.HexColor("#18181B")       # Carbón oscuro (zinc-900)
+BRAND_GOLD = colors.HexColor("#F8B028")  # Dorado ANDESFOODS
+LIGHT_BG = colors.HexColor("#FAFAFA")
+ACCENT_BG = colors.HexColor("#FEF2F2")   # Rojo suave (red-50)
+BORDER_GRAY = colors.HexColor("#D4D4D8")
 GREEN_OK = colors.HexColor("#15803D")
 AMBER_WARN = colors.HexColor("#B45309")
+
+
+def _load_logo_bytes() -> bytes | None:
+    try:
+        if LOGO_PATH.exists():
+            return LOGO_PATH.read_bytes()
+    except Exception:
+        pass
+    return None
+
+
+def _decode_data_url(data_url: str | None) -> bytes | None:
+    if not data_url or not isinstance(data_url, str):
+        return None
+    try:
+        if "," in data_url and data_url.startswith("data:"):
+            _, b64 = data_url.split(",", 1)
+            return base64.b64decode(b64)
+        return base64.b64decode(data_url)
+    except Exception:
+        return None
 
 
 def _fmt_dt(dt: datetime | None) -> str:
@@ -174,11 +199,17 @@ def _official_header_table(
         meta_lines.append(referencia_extra)
 
     col_w = [total_width * 0.22, total_width * 0.52, total_width * 0.26]
+    logo_rl = _prepare_rl_image(_load_logo_bytes(), max_width=col_w[0] - 20, max_height=34)
+    brand_cell: Any = (
+        logo_rl
+        if logo_rl is not None
+        else Paragraph("<b>ANDESFOODS</b><br/><font size='7.5'>GESTIÓN DE MANTENIMIENTO</font>", styles["brand"])
+    )
     data = [
         [
-            Paragraph("<b>ANDESFOODS</b><br/><font size='7.5'>GESTIÓN DE MANTENIMIENTO</font>", styles["brand"]),
+            brand_cell,
             Paragraph(
-                f"<b>{_safe_text(titulo)}</b><br/><font size='8' color='#334155'>{_safe_text(subtitulo)}</font>",
+                f"<b>{_safe_text(titulo)}</b><br/><font size='8' color='#3F3F46'>{_safe_text(subtitulo)}</font>",
                 styles["doc_title"],
             ),
             Paragraph("<br/>".join(meta_lines), styles["doc_meta"]),
@@ -189,8 +220,9 @@ def _official_header_table(
         TableStyle(
             [
                 ("GRID", (0, 0), (-1, -1), 0.9, NAVY),
-                ("BACKGROUND", (0, 0), (0, 0), LIGHT_BG),
+                ("BACKGROUND", (0, 0), (0, 0), colors.white),
                 ("BACKGROUND", (2, 0), (2, 0), LIGHT_BG),
+                ("ALIGN", (0, 0), (0, 0), "CENTER"),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 7),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
@@ -515,7 +547,7 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
             Paragraph("Cód. PM", styles["th"]),
             Paragraph("Descripción de la Actividad", styles["th"]),
             Paragraph("Cumple", styles["th"]),
-            Paragraph("Observación / Auditoría", styles["th"]),
+            Paragraph("Auditoría (Usuario / Fecha)", styles["th"]),
         ]
     ]
     items = list(ot.checklist_items or [])
@@ -527,18 +559,18 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
         for idx, item in enumerate(items, start=1):
             cod_pm = item.plan_maestro.codigo_tarea if item.plan_maestro else "MANUAL"
             estado_chk = "SI" if item.completada else "PEND."
-            audit_parts = []
-            if item.observacion:
-                audit_parts.append(item.observacion)
-            if item.completada_por:
-                audit_parts.append(f"[{item.completada_por.nombre_completo} - {_fmt_dt(item.completada_at)}]")
+            audit_str = (
+                f"{item.completada_por.nombre_completo} · {_fmt_dt(item.completada_at)}"
+                if item.completada_por
+                else "—"
+            )
             chk_rows.append(
                 [
                     Paragraph(str(idx), styles["td_center"]),
                     Paragraph(_safe_text(cod_pm), styles["td_center"]),
                     Paragraph(_safe_text(item.descripcion_tarea), styles["td"]),
                     Paragraph(f"<b>{estado_chk}</b>", styles["td_center"]),
-                    Paragraph(_safe_text(" | ".join(audit_parts) if audit_parts else "—"), styles["td"]),
+                    Paragraph(_safe_text(audit_str), styles["td"]),
                 ]
             )
 
@@ -595,30 +627,88 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
         empty_ev.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY), ("PADDING", (0, 0), (-1, -1), 8)]))
         story.append(empty_ev)
     else:
+        chk_obs_map = {
+            (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
+            for item in (ot.checklist_items or [])
+        }
+        grouped_evs: dict[str, list[Any]] = {}
+        for ev in evidencias:
+            key = (ev.area_equipo_detalle or "Evidencia General").strip()
+            grouped_evs.setdefault(key, []).append(ev)
+
         ev_rows: list[list[Any]] = [
             [
-                Paragraph("Fotografía de Evidencia", styles["th"]),
-                Paragraph("Detalle Técnico y Trazabilidad", styles["th"]),
+                Paragraph("Fotografías de la Actividad", styles["th"]),
+                Paragraph("Actividad, Observación y Trazabilidad", styles["th"]),
             ]
         ]
-        for idx, ev in enumerate(evidencias, start=1):
-            rl_img = _prepare_rl_image(evidencias_bytes.get(ev.id), max_width=185.0, max_height=130.0)
-            img_cell: Any = (
-                rl_img
-                if rl_img is not None
-                else Paragraph("<i>[Imagen no disponible]</i>", styles["td_center"])
-            )
-            autor_ev = ev.subido_por.nombre_completo if ev.subido_por else f"Usuario #{ev.subido_por_id}"
-            desc_html = (
-                f"<b>Evidencia #{idx}</b><br/>"
-                f"<b>Área / Parte:</b> {_safe_text(ev.area_equipo_detalle)}<br/>"
-                f"<b>Observación:</b> {_safe_text(ev.observacion)}<br/>"
-                f"<b>Registrado por:</b> {_safe_text(autor_ev)}<br/>"
-                f"<b>Fecha y Hora:</b> {_fmt_dt(ev.created_at)}"
-            )
-            ev_rows.append([img_cell, Paragraph(desc_html, styles["td"])])
+        photo_col_w = total_w * 0.44 - 12
+        for idx, (act_label, group_evs) in enumerate(grouped_evs.items(), start=1):
+            if len(group_evs) == 1:
+                rl_img = _prepare_rl_image(
+                    evidencias_bytes.get(group_evs[0].id),
+                    max_width=min(185.0, photo_col_w),
+                    max_height=125.0,
+                )
+                img_cell: Any = (
+                    rl_img
+                    if rl_img is not None
+                    else Paragraph("<i>[Imagen no disponible]</i>", styles["td_center"])
+                )
+            else:
+                sub_cols = 2
+                cell_w = photo_col_w / sub_cols
+                sub_rows: list[list[Any]] = []
+                curr_row: list[Any] = []
+                for ev in group_evs:
+                    rl_img = _prepare_rl_image(
+                        evidencias_bytes.get(ev.id),
+                        max_width=max(60.0, cell_w - 8),
+                        max_height=90.0,
+                    )
+                    curr_row.append(
+                        rl_img
+                        if rl_img is not None
+                        else Paragraph("<i>[N/D]</i>", styles["td_center"])
+                    )
+                    if len(curr_row) == sub_cols:
+                        sub_rows.append(curr_row)
+                        curr_row = []
+                if curr_row:
+                    while len(curr_row) < sub_cols:
+                        curr_row.append("")
+                    sub_rows.append(curr_row)
+                img_cell = Table(sub_rows, colWidths=[cell_w] * sub_cols)
+                img_cell.setStyle(
+                    TableStyle(
+                        [
+                            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                            ("PADDING", (0, 0), (-1, -1), 3),
+                        ]
+                    )
+                )
 
-        ev_tbl = Table(ev_rows, colWidths=[total_w * 0.40, total_w * 0.60], repeatRows=1)
+            act_obs = chk_obs_map.get(act_label, "")
+            autores = []
+            for ev in group_evs:
+                autor = ev.subido_por.nombre_completo if ev.subido_por else f"Usuario #{ev.subido_por_id}"
+                if autor not in autores:
+                    autores.append(autor)
+            ultima_fecha = _fmt_dt(group_evs[-1].created_at)
+
+            desc_lines = [
+                f"<b>Registro #{idx} ({len(group_evs)} foto{'s' if len(group_evs) != 1 else ''})</b>",
+                f"<b>Actividad / Parte:</b> {_safe_text(act_label)}",
+            ]
+            if act_obs:
+                desc_lines.append(f"<b>Observación de la Actividad:</b> {_safe_text(act_obs)}")
+            desc_lines.append(f"<b>Registrado por:</b> {_safe_text(', '.join(autores))}")
+            desc_lines.append(f"<b>Última carga:</b> {ultima_fecha}")
+
+            ev_rows.append([img_cell, Paragraph("<br/>".join(desc_lines), styles["td"])])
+
+        ev_tbl = Table(ev_rows, colWidths=[total_w * 0.44, total_w * 0.56], repeatRows=1)
         ev_tbl.setStyle(
             TableStyle(
                 [
@@ -637,11 +727,18 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     # Sección 5: Firmas Digitales (Técnico, Jefe Mantenimiento, Verificador Inocuidad)
     story.append(_section_banner(styles, "5. CONFORMIDAD Y FIRMAS DIGITALES DE LIBERACIÓN", total_w))
 
-    def _sig_cell(titulo_rol: str, user_obj: Any, dt_firma: datetime | None, sello_ok: str) -> Paragraph:
+    def _sig_cell(
+        titulo_rol: str,
+        user_obj: Any,
+        dt_firma: datetime | None,
+        sello_ok: str,
+        firma_data_url: str | None = None,
+    ) -> list[Any]:
+        sig_img = _prepare_rl_image(_decode_data_url(firma_data_url), max_width=120.0, max_height=44.0)
         if user_obj is not None:
             cod = f" ({user_obj.codigo_tecnico})" if getattr(user_obj, "codigo_tecnico", None) else ""
             html = (
-                f"<font color='#15803D'><b>[{_safe_text(sello_ok)}]</b></font><br/><br/>"
+                f"<font color='#15803D'><b>[{_safe_text(sello_ok)}]</b></font><br/>"
                 f"<b>{_safe_text(user_obj.nombre_completo)}{_safe_text(cod, '')}</b><br/>"
                 f"{_safe_text(titulo_rol)}<br/>"
                 f"<font size='7'>Fecha: {_fmt_dt(dt_firma)}</font>"
@@ -651,7 +748,10 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
                 f"<font color='#B45309'><b>[PENDIENTE DE FIRMA]</b></font><br/><br/>"
                 f"—<br/>{_safe_text(titulo_rol)}"
             )
-        return Paragraph(html, styles["sig_body"])
+        if sig_img is not None:
+            sig_img.hAlign = "CENTER"
+            return [sig_img, Spacer(1, 3), Paragraph(html, styles["sig_body"])]
+        return [Paragraph(html, styles["sig_body"])]
 
     sig_table = Table(
         [
@@ -661,9 +761,27 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
                 Paragraph("VERIFICADO POR", styles["sig_title"]),
             ],
             [
-                _sig_cell("Técnico de Mantenimiento", ot.realizado_por, ot.fecha_fin, "FIRMADO DIGITALMENTE"),
-                _sig_cell("Jefe de Mantenimiento", ot.aprobado_por, ot.aprobado_at, "APROBADO DIGITALMENTE"),
-                _sig_cell("Inocuidad / Calidad", ot.verificado_por, ot.verificado_at, "LIBERADO INOCUIDAD"),
+                _sig_cell(
+                    "Técnico de Mantenimiento",
+                    ot.realizado_por,
+                    ot.fecha_fin,
+                    "FIRMADO DIGITALMENTE",
+                    getattr(ot, "firma_realizado_img", None),
+                ),
+                _sig_cell(
+                    "Jefe de Mantenimiento",
+                    ot.aprobado_por,
+                    ot.aprobado_at,
+                    "APROBADO DIGITALMENTE",
+                    getattr(ot, "firma_aprobado_img", None),
+                ),
+                _sig_cell(
+                    "Inocuidad / Calidad",
+                    ot.verificado_por,
+                    ot.verificado_at,
+                    "LIBERADO INOCUIDAD",
+                    getattr(ot, "firma_verificado_img", None),
+                ),
             ],
         ],
         colWidths=[total_w / 3.0] * 3,

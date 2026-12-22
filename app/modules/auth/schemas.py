@@ -47,11 +47,12 @@ class UsuarioResponse(BaseModel):
 
 
 class TecnicoSelectResponse(BaseModel):
-    """Vista ligera de técnicos activos para selectores de planificación y OTs."""
+    """Vista ligera de responsables operativos activos (técnicos y jefatura) para asignación."""
 
     id: int
     codigo_tecnico: str | None
     nombre_completo: str
+    rol: RolUsuario
     especialidad: str | None
 
     model_config = ConfigDict(from_attributes=True)

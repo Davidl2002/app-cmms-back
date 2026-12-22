@@ -33,6 +33,7 @@ class PlanMaestroMiniResponse(BaseModel):
     codigo_tarea: str
     especialidad: str | None
     frecuencia: str
+    numero_tecnicos: int = 1
     grupo_ot: str | None
     requiere_equipo_parado: bool
 
