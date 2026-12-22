@@ -33,6 +33,7 @@ class PlanMaestroMiniResponse(BaseModel):
     codigo_tarea: str
     especialidad: str | None
     frecuencia: str
+    numero_tecnicos: int = 1
     grupo_ot: str | None
     requiere_equipo_parado: bool
 
@@ -183,6 +184,9 @@ class PlanificacionTareaResponse(BaseModel):
     unidad_ref: str | None
     cantidad_unidades: int | None
     apoyo_externo: str | None
+    tiempo_acumulado_seg: int = 0
+    inicio_tramo_at: datetime | None = None
+    en_pausa: bool = False
     created_at: datetime
     updated_at: datetime
     activo: ActivoResumenResponse | None = None

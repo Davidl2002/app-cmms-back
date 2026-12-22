@@ -10,6 +10,7 @@ from app.core.security import get_current_user, require_roles
 from app.core.ws_manager import ws_manager
 from app.modules.activos.schemas import PaginatedResponse
 from app.modules.auth.models import RolUsuario, Usuario
+from app.modules.notificaciones.service import dispatch_and_persist_notifications
 from app.modules.planificacion import service
 from app.modules.planificacion.models import EstadoTarea
 from app.modules.planificacion.schemas import (
@@ -40,11 +41,7 @@ planificacion_router = APIRouter(
 async def _dispatch_ws_notifications(
     notifications: list[service.WsNotification],
 ) -> None:
-    for item in notifications:
-        if item.target_user_ids:
-            await ws_manager.send_to_users(item.target_user_ids, item.payload)
-        if item.target_role:
-            await ws_manager.send_to_role(item.target_role, item.payload)
+    await dispatch_and_persist_notifications(notifications)
 
 
 # =========================================================
@@ -310,6 +307,46 @@ async def update_tarea_estado(
         db,
         tarea_id,
         payload.estado,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return tarea
+
+
+@planificacion_router.post(
+    "/tareas/{tarea_id}/pausar",
+    response_model=PlanificacionTareaResponse,
+    summary="Pausar ejecución de una tarea conservando el tiempo acumulado",
+)
+async def pausar_tarea(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    tarea, notifications = await run_in_threadpool(
+        service.pausar_tarea,
+        db,
+        tarea_id,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return tarea
+
+
+@planificacion_router.post(
+    "/tareas/{tarea_id}/reanudar",
+    response_model=PlanificacionTareaResponse,
+    summary="Reanudar ejecución de una tarea previamente pausada",
+)
+async def reanudar_tarea(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    tarea, notifications = await run_in_threadpool(
+        service.reanudar_tarea,
+        db,
+        tarea_id,
         current_user,
     )
     await _dispatch_ws_notifications(notifications)

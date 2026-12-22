@@ -1,5 +1,7 @@
+import base64
 from datetime import date, datetime, timedelta, timezone
 import io
+from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook
@@ -9,26 +11,49 @@ from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
 
 EC_TZ = timezone(timedelta(hours=-5))
+LOGO_PATH = Path(__file__).resolve().parents[2] / "assets" / "logo_andesfoods.png"
 
-FILL_NAVY = PatternFill("solid", fgColor="0F2942")
-FILL_SLATE = PatternFill("solid", fgColor="334155")
-FILL_SUB = PatternFill("solid", fgColor="E0F2FE")
-FILL_ZEBRA = PatternFill("solid", fgColor="F8FAFC")
+FILL_NAVY = PatternFill("solid", fgColor="D91E1E")      # Rojo corporativo ANDESFOODS
+FILL_SLATE = PatternFill("solid", fgColor="18181B")     # Carbón oscuro (zinc-900)
+FILL_SUB = PatternFill("solid", fgColor="FEF2F2")       # Rojo suave (red-50)
+FILL_ZEBRA = PatternFill("solid", fgColor="FAFAFA")
+FILL_WHITE = PatternFill("solid", fgColor="FFFFFF")
 FILL_OK = PatternFill("solid", fgColor="DCFCE7")
 FILL_PEND = PatternFill("solid", fgColor="FEF3C7")
 
 FONT_WHITE_BOLD = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-FONT_TITLE = Font(name="Calibri", size=13, bold=True, color="0F2942")
-FONT_BOLD = Font(name="Calibri", size=10, bold=True, color="0F172A")
-FONT_NORMAL = Font(name="Calibri", size=10, bold=False, color="0F172A")
+FONT_TITLE = Font(name="Calibri", size=13, bold=True, color="D91E1E")
+FONT_BOLD = Font(name="Calibri", size=10, bold=True, color="18181B")
+FONT_NORMAL = Font(name="Calibri", size=10, bold=False, color="18181B")
 
-THIN_SIDE = Side(style="thin", color="CBD5E1")
-NAVY_SIDE = Side(style="medium", color="0F2942")
+THIN_SIDE = Side(style="thin", color="D4D4D8")
+NAVY_SIDE = Side(style="medium", color="D91E1E")
 GRID_BORDER = Border(left=THIN_SIDE, right=THIN_SIDE, top=THIN_SIDE, bottom=THIN_SIDE)
 HEADER_BORDER = Border(left=NAVY_SIDE, right=NAVY_SIDE, top=NAVY_SIDE, bottom=NAVY_SIDE)
 
 ALIGN_CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 ALIGN_LEFT = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+
+def _load_logo_bytes() -> bytes | None:
+    try:
+        if LOGO_PATH.exists():
+            return LOGO_PATH.read_bytes()
+    except Exception:
+        pass
+    return None
+
+
+def _decode_data_url(data_url: str | None) -> bytes | None:
+    if not data_url or not isinstance(data_url, str):
+        return None
+    try:
+        if "," in data_url and data_url.startswith("data:"):
+            _, b64 = data_url.split(",", 1)
+            return base64.b64decode(b64)
+        return base64.b64decode(data_url)
+    except Exception:
+        return None
 
 
 def _fmt_dt(dt: datetime | None) -> str:
@@ -55,14 +80,18 @@ def _apply_official_banner(
     mid_end_letter = get_column_letter(mid_end)
     meta_start_letter = get_column_letter(mid_end + 1)
 
-    ws.merge_cells(f"A1:B2")
+    ws.merge_cells("A1:B2")
     ws.merge_cells(f"C1:{mid_end_letter}2")
     ws.merge_cells(f"{meta_start_letter}1:{last_col}2")
 
-    ws["A1"] = "ANDESFOODS\nGESTIÓN DE MANTENIMIENTO"
-    ws["A1"].font = Font(name="Calibri", size=11, bold=True, color="0F2942")
-    ws["A1"].alignment = ALIGN_CENTER
-    ws["A1"].fill = FILL_SUB
+    ws["A1"].fill = FILL_WHITE
+    logo_xl = _prepare_xl_image(_load_logo_bytes(), max_w=175, max_h=44)
+    if logo_xl is not None:
+        ws.add_image(logo_xl, "A1")
+    else:
+        ws["A1"] = "ANDESFOODS\nGESTIÓN DE MANTENIMIENTO"
+        ws["A1"].font = Font(name="Calibri", size=11, bold=True, color="D91E1E")
+        ws["A1"].alignment = ALIGN_CENTER
 
     ws["C1"] = f"{titulo}\n{subtitulo}"
     ws["C1"].font = FONT_TITLE
@@ -321,49 +350,65 @@ def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
             ws.cell(row=r_idx, column=col).border = GRID_BORDER
         r_idx += 1
 
-    # Evidencias Fotográficas incrustadas desde MinIO
+    # Evidencias Fotográficas agrupadas por actividad (una fila por actividad)
     if ot.evidencias:
         r_idx += 1
         ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
-        sec_ev = ws.cell(row=r_idx, column=1, value="EVIDENCIAS FOTOGRÁFICAS INCRUSTADAS")
+        sec_ev = ws.cell(row=r_idx, column=1, value="EVIDENCIAS FOTOGRÁFICAS POR ACTIVIDAD")
         sec_ev.font = FONT_WHITE_BOLD
         sec_ev.fill = FILL_NAVY
         ws.row_dimensions[r_idx].height = 22
         r_idx += 1
 
-        for idx, ev in enumerate(ot.evidencias, start=1):
-            ws.row_dimensions[r_idx].height = 105
-            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
-            ws.merge_cells(start_row=r_idx, start_column=3, end_row=r_idx, end_column=6)
-            autor = ev.subido_por.nombre_completo if ev.subido_por else f"Usuario #{ev.subido_por_id}"
-            detail = (
-                f"Evidencia #{idx}\n"
-                f"Área / Detalle: {ev.area_equipo_detalle or '—'}\n"
-                f"Observación: {ev.observacion}\n"
-                f"Subido por: {autor} ({_fmt_dt(ev.created_at)})"
-            )
-            c_txt = ws.cell(row=r_idx, column=3, value=detail)
+        chk_obs_map = {
+            (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
+            for item in (ot.checklist_items or [])
+        }
+        grouped_evs: dict[str, list[Any]] = {}
+        for ev in ot.evidencias:
+            key = (ev.area_equipo_detalle or "Evidencia General").strip()
+            grouped_evs.setdefault(key, []).append(ev)
+
+        for idx, (act_label, group_evs) in enumerate(grouped_evs.items(), start=1):
+            ws.row_dimensions[r_idx].height = 110
+            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+            ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+            act_obs = chk_obs_map.get(act_label, "")
+            autores = []
+            for ev in group_evs:
+                autor = ev.subido_por.nombre_completo if ev.subido_por else f"Usuario #{ev.subido_por_id}"
+                if autor not in autores:
+                    autores.append(autor)
+            detail_lines = [
+                f"Registro #{idx} ({len(group_evs)} foto{'s' if len(group_evs) != 1 else ''})",
+                f"Actividad / Parte: {act_label}",
+            ]
+            if act_obs:
+                detail_lines.append(f"Observación de la Actividad: {act_obs}")
+            detail_lines.append(f"Subido por: {', '.join(autores)} ({_fmt_dt(group_evs[-1].created_at)})")
+
+            c_txt = ws.cell(row=r_idx, column=4, value="\n".join(detail_lines))
             c_txt.font = FONT_NORMAL
             c_txt.alignment = ALIGN_LEFT
             for col in range(1, 7):
                 ws.cell(row=r_idx, column=col).border = GRID_BORDER
 
-            xl_img = _prepare_xl_image(evidencias_bytes.get(ev.id), max_w=175, max_h=120)
-            if xl_img is not None:
-                ws.add_image(xl_img, f"A{r_idx}")
-            else:
-                ws.cell(row=r_idx, column=1, value="[Imagen no disponible]").alignment = ALIGN_CENTER
+            for photo_idx, ev in enumerate(group_evs[:3]):
+                col_anchor = get_column_letter(photo_idx + 1)
+                xl_img = _prepare_xl_image(evidencias_bytes.get(ev.id), max_w=135, max_h=105)
+                if xl_img is not None:
+                    ws.add_image(xl_img, f"{col_anchor}{r_idx}")
             r_idx += 1
 
     # Firmas Digitales
     r_idx += 1
     ws.row_dimensions[r_idx].height = 22
     sig_blocks = [
-        (1, 2, "REALIZADO POR (Técnico)", ot.realizado_por, ot.fecha_fin),
-        (3, 4, "APROBADO POR (Jefe Mtto)", ot.aprobado_por, ot.aprobado_at),
-        (5, 6, "VERIFICADO POR (Inocuidad)", ot.verificado_por, ot.verificado_at),
+        (1, 2, "A", "REALIZADO POR (Técnico)", ot.realizado_por, ot.fecha_fin, getattr(ot, "firma_realizado_img", None)),
+        (3, 4, "C", "APROBADO POR (Jefe Mtto)", ot.aprobado_por, ot.aprobado_at, getattr(ot, "firma_aprobado_img", None)),
+        (5, 6, "E", "VERIFICADO POR (Inocuidad)", ot.verificado_por, ot.verificado_at, getattr(ot, "firma_verificado_img", None)),
     ]
-    for c_start, c_end, title, user_obj, dt_val in sig_blocks:
+    for c_start, c_end, col_let, title, user_obj, dt_val, sig_data in sig_blocks:
         ws.merge_cells(start_row=r_idx, start_column=c_start, end_row=r_idx, end_column=c_end)
         h_cell = ws.cell(row=r_idx, column=c_start, value=title)
         h_cell.font = FONT_BOLD
@@ -381,7 +426,11 @@ def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
         b_cell.fill = FILL_OK if user_obj else FILL_PEND
         b_cell.alignment = ALIGN_CENTER
 
-    ws.row_dimensions[r_idx + 1].height = 38
+        sig_xl = _prepare_xl_image(_decode_data_url(sig_data), max_w=130, max_h=45)
+        if sig_xl is not None:
+            ws.add_image(sig_xl, f"{col_let}{r_idx + 1}")
+
+    ws.row_dimensions[r_idx + 1].height = 52
     for rr in (r_idx, r_idx + 1):
         for cc in range(1, 7):
             ws.cell(row=rr, column=cc).border = GRID_BORDER

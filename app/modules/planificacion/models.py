@@ -2,6 +2,7 @@ from datetime import date, datetime
 import enum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     Date,
@@ -137,6 +138,22 @@ class PlanificacionTarea(Base):
     unidad_ref: Mapped[str | None] = mapped_column(String(50), nullable=True)
     cantidad_unidades: Mapped[int | None] = mapped_column(Integer, nullable=True)
     apoyo_externo: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    tiempo_acumulado_seg: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    inicio_tramo_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    en_pausa: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

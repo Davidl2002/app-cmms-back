@@ -5,12 +5,13 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_roles
+from app.core.security import get_current_user, require_roles
 from app.modules.auth.models import RolUsuario, Usuario
 from app.modules.bitacora.models import PrioridadTarea
 from app.modules.planificacion.models import EstadoTarea
 from app.modules.reportes import service
 
+AuthUserDep = Annotated[Usuario, Depends(get_current_user)]
 ReportUserDep = Annotated[
     Usuario,
     Depends(
@@ -125,7 +126,7 @@ def download_planificacion_id_excel(
 )
 def download_ot_pdf(
     ot_id: int,
-    _current_user: ReportUserDep,
+    _current_user: AuthUserDep,
     db: DbDep,
 ) -> Response:
     content, filename = service.export_orden_trabajo(db, ot_id=ot_id, formato="pdf")
@@ -138,7 +139,7 @@ def download_ot_pdf(
 )
 def download_ot_excel(
     ot_id: int,
-    _current_user: ReportUserDep,
+    _current_user: AuthUserDep,
     db: DbDep,
 ) -> Response:
     content, filename = service.export_orden_trabajo(db, ot_id=ot_id, formato="excel")

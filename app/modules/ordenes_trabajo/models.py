@@ -103,6 +103,9 @@ class OrdenTrabajo(Base):
         nullable=True,
     )
     verificado_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    firma_realizado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
+    firma_aprobado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
+    firma_verificado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -141,6 +144,12 @@ class OrdenTrabajo(Base):
         cascade="all, delete-orphan",
         order_by="OTEvidencia.created_at.asc(), OTEvidencia.id.asc()",
     )
+    historial: Mapped[list["OTHistorialCambio"]] = relationship(
+        "OTHistorialCambio",
+        back_populates="orden_trabajo",
+        cascade="all, delete-orphan",
+        order_by="OTHistorialCambio.created_at.desc(), OTHistorialCambio.id.desc()",
+    )
 
 
 class OTTareaChecklist(Base):
@@ -157,6 +166,12 @@ class OTTareaChecklist(Base):
         Integer,
         ForeignKey("plan_maestro_tareas.id"),
         nullable=True,
+    )
+    planificacion_tarea_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("planificacion_tareas.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     descripcion_tarea: Mapped[str] = mapped_column(Text, nullable=False)
     completada: Mapped[bool] = mapped_column(
@@ -211,3 +226,33 @@ class OTEvidencia(Base):
         back_populates="evidencias",
     )
     subido_por: Mapped[Usuario] = relationship("Usuario")
+
+
+class OTHistorialCambio(Base):
+    __tablename__ = "ot_historial_cambios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    ot_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("ordenes_trabajo.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    usuario_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("usuarios.id"),
+        nullable=False,
+    )
+    accion: Mapped[str] = mapped_column(String(50), nullable=False)
+    detalle: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    orden_trabajo: Mapped[OrdenTrabajo] = relationship(
+        "OrdenTrabajo",
+        back_populates="historial",
+    )
+    usuario: Mapped[Usuario] = relationship("Usuario")

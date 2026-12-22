@@ -11,7 +11,13 @@ from app.core.storage import storage_service
 from app.modules.activos.models import Activo, PlanMaestroTarea, TipoMantenimiento
 from app.modules.activos.service import INVALID_GRUPO_OT_VALUES
 from app.modules.auth.models import RolUsuario, Usuario
-from app.modules.ordenes_trabajo.models import EstadoOT, OrdenTrabajo, OTEvidencia, OTTareaChecklist
+from app.modules.ordenes_trabajo.models import (
+    EstadoOT,
+    OrdenTrabajo,
+    OTEvidencia,
+    OTHistorialCambio,
+    OTTareaChecklist,
+)
 from app.modules.ordenes_trabajo.schemas import (
     OrdenTrabajoCreate,
     OrdenTrabajoDetalleResponse,
@@ -23,6 +29,7 @@ from app.modules.ordenes_trabajo.schemas import (
     OTChecklistItemUpdate,
     OTEnviarAprobacionRequest,
     OTEvidenciaResponse,
+    OTHistorialResponse,
     OTRechazarRequest,
     OTVerificarRequest,
 )
@@ -55,6 +62,26 @@ def _ot_detail_options() -> tuple[Any, ...]:
         selectinload(OrdenTrabajo.evidencias).options(
             joinedload(OTEvidencia.subido_por),
         ),
+        selectinload(OrdenTrabajo.historial).options(
+            joinedload(OTHistorialCambio.usuario),
+        ),
+    )
+
+
+def _record_ot_history(
+    db: Session,
+    ot_id: int,
+    actor: Usuario,
+    accion: str,
+    detalle: str,
+) -> None:
+    db.add(
+        OTHistorialCambio(
+            ot_id=ot_id,
+            usuario_id=actor.id,
+            accion=accion,
+            detalle=detalle,
+        )
     )
 
 
@@ -87,7 +114,39 @@ def serialize_evidencia(evidencia: OTEvidencia) -> OTEvidenciaResponse:
     )
 
 
-def serialize_ot_detalle(ot: OrdenTrabajo) -> OrdenTrabajoDetalleResponse:
+def _get_ot_assigned_user_ids(db: Session, ot: OrdenTrabajo) -> list[int]:
+    """Recopila todos los usuario_id asignados a la OT (realizado_por_id + responsables de actividades vinculadas)."""
+    ids: list[int] = []
+    if ot.realizado_por_id is not None:
+        ids.append(ot.realizado_por_id)
+
+    pt_ids: set[int] = set()
+    if ot.planificacion_tarea_id is not None:
+        pt_ids.add(ot.planificacion_tarea_id)
+    for item in (ot.checklist_items or []):
+        if getattr(item, "planificacion_tarea_id", None) is not None:
+            pt_ids.add(item.planificacion_tarea_id)
+
+    if pt_ids:
+        tareas = db.scalars(
+            select(PlanificacionTarea)
+            .options(selectinload(PlanificacionTarea.responsables))
+            .where(PlanificacionTarea.id.in_(pt_ids))
+        ).all()
+        for t in tareas:
+            for u in (t.responsables or []):
+                if u.id not in ids:
+                    ids.append(u.id)
+    return ids
+
+
+def serialize_ot_detalle(ot: OrdenTrabajo, db: Session | None = None) -> OrdenTrabajoDetalleResponse:
+    asignados_ids: list[int] = []
+    if db is not None:
+        asignados_ids = _get_ot_assigned_user_ids(db, ot)
+    elif ot.realizado_por_id is not None:
+        asignados_ids = [ot.realizado_por_id]
+
     return OrdenTrabajoDetalleResponse(
         id=ot.id,
         codigo_ot=ot.codigo_ot,
@@ -111,6 +170,9 @@ def serialize_ot_detalle(ot: OrdenTrabajo) -> OrdenTrabajoDetalleResponse:
         aprobado_at=ot.aprobado_at,
         verificado_por_id=ot.verificado_por_id,
         verificado_at=ot.verificado_at,
+        firma_realizado_img=ot.firma_realizado_img,
+        firma_aprobado_img=ot.firma_aprobado_img,
+        firma_verificado_img=ot.firma_verificado_img,
         created_at=ot.created_at,
         updated_at=ot.updated_at,
         activo=ot.activo,
@@ -121,6 +183,8 @@ def serialize_ot_detalle(ot: OrdenTrabajo) -> OrdenTrabajoDetalleResponse:
             OTChecklistItemResponse.model_validate(item) for item in ot.checklist_items
         ],
         evidencias=[serialize_evidencia(ev) for ev in ot.evidencias],
+        historial=[OTHistorialResponse.model_validate(h) for h in ot.historial],
+        asignados_ids=asignados_ids,
     )
 
 
@@ -200,15 +264,9 @@ def _check_field_actor_permission(db: Session, ot: OrdenTrabajo, actor: Usuario)
             detail="Solo técnicos o jefatura de mantenimiento pueden ejecutar trabajo en una OT.",
         )
     if ot.realizado_por_id is not None and ot.realizado_por_id != actor.id:
-        # Si viene de una tarea planificada con múltiples técnicos N:M, permitir a los co-responsables
-        if ot.planificacion_tarea_id is not None:
-            plan_tarea = db.scalar(
-                select(PlanificacionTarea)
-                .options(selectinload(PlanificacionTarea.responsables))
-                .where(PlanificacionTarea.id == ot.planificacion_tarea_id)
-            )
-            if plan_tarea and any(u.id == actor.id for u in plan_tarea.responsables):
-                return
+        assigned_ids = _get_ot_assigned_user_ids(db, ot)
+        if actor.id in assigned_ids:
+            return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Esta Orden de Trabajo está asignada a otro técnico responsable.",
@@ -218,6 +276,29 @@ def _check_field_actor_permission(db: Session, ot: OrdenTrabajo, actor: Usuario)
 # =========================================================
 # CONSULTAS Y CREACIÓN DE OT
 # =========================================================
+def get_assigned_planificacion_tareas_map(db: Session) -> dict[int, str]:
+    """Devuelve {planificacion_tarea_id: codigo_ot} para evitar reasignar tareas ya incluidas en una OT."""
+    result: dict[int, str] = {}
+    rows_chk = db.execute(
+        select(OTTareaChecklist.planificacion_tarea_id, OrdenTrabajo.codigo_ot)
+        .join(OrdenTrabajo, OTTareaChecklist.ot_id == OrdenTrabajo.id)
+        .where(OTTareaChecklist.planificacion_tarea_id.is_not(None))
+    ).all()
+    for pt_id, code in rows_chk:
+        if pt_id is not None:
+            result[int(pt_id)] = code
+
+    rows_ot = db.execute(
+        select(OrdenTrabajo.planificacion_tarea_id, OrdenTrabajo.codigo_ot).where(
+            OrdenTrabajo.planificacion_tarea_id.is_not(None)
+        )
+    ).all()
+    for pt_id, code in rows_ot:
+        if pt_id is not None and int(pt_id) not in result:
+            result[int(pt_id)] = code
+    return result
+
+
 def get_ot_or_404(db: Session, ot_id: int) -> OrdenTrabajo:
     stmt = select(OrdenTrabajo).options(*_ot_detail_options()).where(OrdenTrabajo.id == ot_id)
     ot = db.scalar(stmt)
@@ -371,10 +452,10 @@ def create_orden_trabajo(
     commit: bool = True,
 ) -> tuple[OrdenTrabajo, list[WsNotification]]:
     """Crea una OT correlativa desde una tarea planificada o directa y puebla su checklist."""
-    if actor.rol == RolUsuario.VERIFICADOR:
+    if actor.rol not in (RolUsuario.ADMIN, RolUsuario.SUPERADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="El rol VERIFICADOR solo está autorizado para revisión y firma de cierre.",
+            detail="Solo el Jefe de Mantenimiento puede emitir nuevas Órdenes de Trabajo.",
         )
 
     activo_id = data.activo_id
@@ -388,47 +469,116 @@ def create_orden_trabajo(
     realizado_por_id = data.realizado_por_id
     fallback_checklist_desc: str | None = None
 
-    # 1. Hidratar desde PlanificacionTarea si se proporcionó
-    plan_tarea: PlanificacionTarea | None = None
+    # 1. Hidratar desde PlanificacionTarea (uno o múltiples IDs de un día o varios días)
+    requested_tarea_ids: list[int] = []
     if data.planificacion_tarea_id is not None:
-        plan_tarea = db.scalar(
-            select(PlanificacionTarea)
-            .options(
-                joinedload(PlanificacionTarea.activo).joinedload(Activo.ubicacion),
-                joinedload(PlanificacionTarea.plan_maestro),
-                selectinload(PlanificacionTarea.responsables),
-            )
-            .where(PlanificacionTarea.id == data.planificacion_tarea_id)
-        )
-        if plan_tarea is None:
+        requested_tarea_ids.append(data.planificacion_tarea_id)
+    for tid in data.planificacion_tarea_ids:
+        if tid not in requested_tarea_ids:
+            requested_tarea_ids.append(tid)
+
+    primary_plan_tarea_id: int | None = requested_tarea_ids[0] if requested_tarea_ids else None
+    selected_tareas: list[PlanificacionTarea] = []
+    if requested_tarea_ids:
+        assigned_map = get_assigned_planificacion_tareas_map(db)
+        already_assigned = [tid for tid in requested_tarea_ids if tid in assigned_map]
+        if already_assigned:
+            first_tid = already_assigned[0]
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Tarea planificada con id {data.planificacion_tarea_id} no encontrada.",
-            )
-        if actor.rol == RolUsuario.TECNICO and not any(
-            u.id == actor.id for u in plan_tarea.responsables
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Solo puedes generar una OT de tareas planificadas asignadas a ti.",
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"La actividad planificada #{first_tid} ya está asignada a la "
+                    f"Orden de Trabajo {assigned_map[first_tid]}."
+                ),
             )
 
-        if activo_id is None:
-            activo_id = plan_tarea.activo_id
-        if plan_maestro_id is None:
-            plan_maestro_id = plan_tarea.plan_maestro_id
-        if area_zona is None and plan_tarea.area_equipo_texto:
-            area_zona = plan_tarea.area_equipo_texto
-        if unidad_ref is None:
-            unidad_ref = plan_tarea.unidad_ref
-        if cantidad_unidades is None:
-            cantidad_unidades = plan_tarea.cantidad_unidades
-        if realizado_por_id is None:
-            if actor.rol == RolUsuario.TECNICO:
-                realizado_por_id = actor.id
-            elif plan_tarea.responsables:
-                realizado_por_id = plan_tarea.responsables[0].id
-        fallback_checklist_desc = plan_tarea.actividad
+        loaded_tareas = list(
+            db.scalars(
+                select(PlanificacionTarea)
+                .options(
+                    joinedload(PlanificacionTarea.activo).joinedload(Activo.ubicacion),
+                    joinedload(PlanificacionTarea.plan_maestro),
+                    selectinload(PlanificacionTarea.responsables),
+                )
+                .where(PlanificacionTarea.id.in_(requested_tarea_ids))
+            ).all()
+        )
+        t_map = {t.id: t for t in loaded_tareas}
+        missing = [tid for tid in requested_tarea_ids if tid not in t_map]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tareas planificadas no encontradas: {missing}.",
+            )
+        selected_tareas = [t_map[tid] for tid in requested_tarea_ids]
+
+        for pt in selected_tareas:
+            if actor.rol == RolUsuario.TECNICO and not any(
+                u.id == actor.id for u in pt.responsables
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Solo puedes generar una OT de tareas planificadas asignadas a ti.",
+                )
+
+        if len(selected_tareas) == 1:
+            plan_tarea = selected_tareas[0]
+            if activo_id is None:
+                activo_id = plan_tarea.activo_id
+            if plan_maestro_id is None:
+                plan_maestro_id = plan_tarea.plan_maestro_id
+            if area_zona is None and plan_tarea.area_equipo_texto:
+                area_zona = plan_tarea.area_equipo_texto
+            if unidad_ref is None:
+                unidad_ref = plan_tarea.unidad_ref
+            if cantidad_unidades is None:
+                cantidad_unidades = plan_tarea.cantidad_unidades
+            if realizado_por_id is None:
+                if actor.rol == RolUsuario.TECNICO:
+                    realizado_por_id = actor.id
+                elif plan_tarea.responsables:
+                    realizado_por_id = plan_tarea.responsables[0].id
+            fallback_checklist_desc = plan_tarea.actividad
+        else:
+            unique_activo_ids = {t.activo_id for t in selected_tareas if t.activo_id is not None}
+            if activo_id is None and len(unique_activo_ids) == 1:
+                activo_id = next(iter(unique_activo_ids))
+
+            if area_zona is None:
+                areas = []
+                for t in selected_tareas:
+                    lbl = (
+                        t.activo.ubicacion.nombre
+                        if t.activo and t.activo.ubicacion
+                        else t.area_equipo_texto
+                    )
+                    if lbl and lbl not in areas:
+                        areas.append(lbl)
+                area_zona = (", ".join(areas)[:120]) if areas else "Múltiples áreas / días"
+
+            if codigo_interno_equipo is None:
+                codes = []
+                for t in selected_tareas:
+                    if t.activo and t.activo.codigo_activo and t.activo.codigo_activo not in codes:
+                        codes.append(t.activo.codigo_activo)
+                if codes:
+                    codigo_interno_equipo = ", ".join(codes)[:50]
+
+            unique_refs = {t.unidad_ref for t in selected_tareas if t.unidad_ref}
+            if unidad_ref is None and len(unique_refs) == 1:
+                unidad_ref = next(iter(unique_refs))
+                unique_qty = {t.cantidad_unidades for t in selected_tareas if t.cantidad_unidades}
+                if cantidad_unidades is None and len(unique_qty) == 1:
+                    cantidad_unidades = next(iter(unique_qty))
+
+            if realizado_por_id is None:
+                if actor.rol == RolUsuario.TECNICO:
+                    realizado_por_id = actor.id
+                else:
+                    for t in selected_tareas:
+                        if t.responsables:
+                            realizado_por_id = t.responsables[0].id
+                            break
 
     # 2. Hidratar desde PlanMaestroTarea si aplica
     pm_ref: PlanMaestroTarea | None = None
@@ -490,7 +640,7 @@ def create_orden_trabajo(
 
     ot = OrdenTrabajo(
         codigo_ot=codigo_ot,
-        planificacion_tarea_id=data.planificacion_tarea_id,
+        planificacion_tarea_id=primary_plan_tarea_id,
         activo_id=activo_id,
         area_zona=area_zona,
         codigo_interno_equipo=codigo_interno_equipo,
@@ -507,9 +657,29 @@ def create_orden_trabajo(
     db.add(ot)
     db.flush()
 
-    # 5. Poblado automático de ot_tareas_checklist por grupo_ot (o tarea individual + manuales)
+    # 5. Poblado automático de ot_tareas_checklist por múltiples tareas, grupo_ot o individual
     added_pm_ids: set[int] = set()
-    if resolved_grupo_ot is not None:
+    if len(selected_tareas) > 1:
+        for t in selected_tareas:
+            eq_label = (
+                f"{t.activo.codigo_activo} {t.activo.nombre}"
+                if t.activo
+                else (t.area_equipo_texto or "General")
+            )
+            unit_label = f" ({t.unidad_ref})" if t.unidad_ref else ""
+            fecha_label = t.fecha_programada.strftime("%d/%m")
+            desc = f"[{fecha_label} · {eq_label}{unit_label}] {t.actividad}"
+            db.add(
+                OTTareaChecklist(
+                    ot_id=ot.id,
+                    plan_maestro_id=t.plan_maestro_id,
+                    planificacion_tarea_id=t.id,
+                    descripcion_tarea=desc,
+                )
+            )
+            if t.plan_maestro_id:
+                added_pm_ids.add(t.plan_maestro_id)
+    elif resolved_grupo_ot is not None:
         pm_filters = [
             func.upper(PlanMaestroTarea.grupo_ot) == resolved_grupo_ot,
             not_(PlanMaestroTarea.grupo_ot.in_(INVALID_GRUPO_OT_VALUES)),
@@ -531,11 +701,12 @@ def create_orden_trabajo(
                     + (f" y activo_id={activo_id}." if activo_id else ".")
                 ),
             )
-        for g_task in grupo_tasks:
+        for idx, g_task in enumerate(grupo_tasks):
             db.add(
                 OTTareaChecklist(
                     ot_id=ot.id,
                     plan_maestro_id=g_task.id,
+                    planificacion_tarea_id=primary_plan_tarea_id if idx == 0 else None,
                     descripcion_tarea=g_task.actividad,
                 )
             )
@@ -545,6 +716,7 @@ def create_orden_trabajo(
             OTTareaChecklist(
                 ot_id=ot.id,
                 plan_maestro_id=pm_ref.id,
+                planificacion_tarea_id=primary_plan_tarea_id,
                 descripcion_tarea=pm_ref.actividad,
             )
         )
@@ -554,6 +726,7 @@ def create_orden_trabajo(
             OTTareaChecklist(
                 ot_id=ot.id,
                 plan_maestro_id=None,
+                planificacion_tarea_id=primary_plan_tarea_id,
                 descripcion_tarea=fallback_checklist_desc,
             )
         )
@@ -569,6 +742,14 @@ def create_orden_trabajo(
                 observacion=manual_item.observacion,
             )
         )
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "OT_CREADA",
+        f"Orden {codigo_ot} generada por {actor.nombre_completo}.",
+    )
 
     if commit:
         db.commit()
@@ -596,9 +777,42 @@ def update_orden_trabajo(
 ) -> OrdenTrabajo:
     ot = get_ot_or_404(db, ot_id)
     _ensure_ot_editable(ot)
-    _check_field_actor_permission(db, ot, actor)
 
     changes = data.model_dump(exclude_unset=True)
+
+    # Permisos estrictos por campo y rol
+    if actor.rol == RolUsuario.VERIFICADOR:
+        allowed_verif = {"observaciones_produccion"}
+        disallowed = set(changes.keys()) - allowed_verif
+        if disallowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El Verificador de Calidad solo puede registrar Observaciones de Inocuidad/Producción.",
+            )
+    else:
+        _check_field_actor_permission(db, ot, actor)
+        if "reporte_trabajo" in changes and actor.rol == RolUsuario.ADMIN and actor.id not in _get_ot_assigned_user_ids(db, ot):
+            if changes["reporte_trabajo"] != ot.reporte_trabajo:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="El Reporte Técnico de Trabajo solo lo llena o modifica el técnico ejecutor.",
+                )
+            changes.pop("reporte_trabajo", None)
+        if "observaciones_mtto" in changes and actor.rol not in (RolUsuario.ADMIN, RolUsuario.SUPERADMIN):
+            if changes["observaciones_mtto"] != ot.observaciones_mtto:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Las Observaciones de Mantenimiento solo las llena el Jefe de Mantenimiento.",
+                )
+            changes.pop("observaciones_mtto", None)
+        if "observaciones_produccion" in changes and actor.rol != RolUsuario.VERIFICADOR:
+            if changes["observaciones_produccion"] != ot.observaciones_produccion:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Las Observaciones de Calidad/Producción solo las llena el Verificador.",
+                )
+            changes.pop("observaciones_produccion", None)
+
     if "realizado_por_id" in changes and changes["realizado_por_id"] is not None:
         if actor.rol not in (RolUsuario.SUPERADMIN, RolUsuario.ADMIN):
             raise HTTPException(
@@ -622,8 +836,20 @@ def update_orden_trabajo(
                 ),
             )
 
+    modified_labels: list[str] = []
     for field, value in changes.items():
+        if getattr(ot, field) != value:
+            modified_labels.append(field)
         setattr(ot, field, value)
+
+    if modified_labels:
+        _record_ot_history(
+            db,
+            ot.id,
+            actor,
+            "REPORTE_ACTUALIZADO",
+            f"Actualizó campos: {', '.join(modified_labels)}.",
+        )
 
     db.commit()
     return get_ot_or_404(db, ot.id)
@@ -639,22 +865,68 @@ def add_checklist_item(
     actor: Usuario,
 ) -> OTTareaChecklist:
     ot = get_ot_or_404(db, ot_id)
-    _ensure_ot_editable(ot)
+    if ot.estado not in (EstadoOT.ABIERTA, EstadoOT.EN_PROCESO):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"No se pueden agregar actividades cuando la OT está en estado {ot.estado.value}.",
+        )
     _check_field_actor_permission(db, ot, actor)
 
-    if data.plan_maestro_id is not None and db.get(PlanMaestroTarea, data.plan_maestro_id) is None:
+    plan_maestro_id = data.plan_maestro_id
+    descripcion = data.descripcion_tarea
+
+    if data.planificacion_tarea_id is not None:
+        assigned_map = get_assigned_planificacion_tareas_map(db)
+        if data.planificacion_tarea_id in assigned_map:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"La actividad planificada #{data.planificacion_tarea_id} ya está asignada "
+                    f"a la OT {assigned_map[data.planificacion_tarea_id]}."
+                ),
+            )
+        pt = db.scalar(
+            select(PlanificacionTarea)
+            .options(joinedload(PlanificacionTarea.activo))
+            .where(PlanificacionTarea.id == data.planificacion_tarea_id)
+        )
+        if pt is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tarea planificada con id {data.planificacion_tarea_id} no encontrada.",
+            )
+        if plan_maestro_id is None:
+            plan_maestro_id = pt.plan_maestro_id
+        if not descripcion:
+            eq_label = (
+                f"{pt.activo.codigo_activo} {pt.activo.nombre}"
+                if pt.activo
+                else (pt.area_equipo_texto or "General")
+            )
+            unit_label = f" ({pt.unidad_ref})" if pt.unidad_ref else ""
+            descripcion = f"[{pt.fecha_programada.strftime('%d/%m')} · {eq_label}{unit_label}] {pt.actividad}"
+
+    if plan_maestro_id is not None and db.get(PlanMaestroTarea, plan_maestro_id) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tarea del Plan Maestro con id {data.plan_maestro_id} no encontrada.",
+            detail=f"Tarea del Plan Maestro con id {plan_maestro_id} no encontrada.",
         )
 
     item = OTTareaChecklist(
         ot_id=ot.id,
-        plan_maestro_id=data.plan_maestro_id,
-        descripcion_tarea=data.descripcion_tarea,
+        plan_maestro_id=plan_maestro_id,
+        planificacion_tarea_id=data.planificacion_tarea_id,
+        descripcion_tarea=descripcion or "Actividad de mantenimiento",
         observacion=data.observacion,
     )
     db.add(item)
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "CHECKLIST_AGREGADO",
+        f"Agregó actividad al checklist: {item.descripcion_tarea[:80]}",
+    )
     db.commit()
     return db.scalar(
         select(OTTareaChecklist)
@@ -664,6 +936,62 @@ def add_checklist_item(
         )
         .where(OTTareaChecklist.id == item.id)
     )
+
+
+def delete_checklist_item(
+    db: Session,
+    ot_id: int,
+    item_id: int,
+    actor: Usuario,
+) -> None:
+    """Permite al Jefe de Mantenimiento quitar una actividad del checklist de una OT abierta/en proceso."""
+    if actor.rol not in (RolUsuario.ADMIN, RolUsuario.SUPERADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo el Jefe de Mantenimiento puede quitar actividades de una OT.",
+        )
+    ot = get_ot_or_404(db, ot_id)
+    if ot.estado not in (EstadoOT.ABIERTA, EstadoOT.EN_PROCESO):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se pueden quitar actividades cuando la OT está ABIERTA o EN_PROCESO.",
+        )
+    item = db.scalar(
+        select(OTTareaChecklist).where(
+            OTTareaChecklist.id == item_id,
+            OTTareaChecklist.ot_id == ot.id,
+        )
+    )
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Ítem id={item_id} no encontrado en la OT.",
+        )
+
+    removed_pt_id = item.planificacion_tarea_id
+    desc_preview = item.descripcion_tarea[:80]
+    db.delete(item)
+    db.flush()
+
+    if removed_pt_id is not None and ot.planificacion_tarea_id == removed_pt_id:
+        remaining_pt_id = db.scalar(
+            select(OTTareaChecklist.planificacion_tarea_id)
+            .where(
+                OTTareaChecklist.ot_id == ot.id,
+                OTTareaChecklist.planificacion_tarea_id.is_not(None),
+            )
+            .limit(1)
+        )
+        ot.planificacion_tarea_id = remaining_pt_id
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "CHECKLIST_ELIMINADO",
+        f"Quitó actividad del checklist: {desc_preview}",
+    )
+    db.commit()
 
 
 def update_checklist_item(
@@ -712,6 +1040,16 @@ def update_checklist_item(
     if "observacion" in data.model_fields_set:
         item.observacion = data.observacion
 
+    estado_txt = "completada" if item.completada else "pendiente"
+    obs_txt = f" | Obs: {item.observacion}" if item.observacion else ""
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "CHECKLIST",
+        f"Actividad '{item.descripcion_tarea[:70]}' marcada como {estado_txt}{obs_txt}.",
+    )
+
     db.commit()
     return db.scalar(
         select(OTTareaChecklist)
@@ -732,7 +1070,7 @@ def upload_ot_evidencia(
     file_bytes: bytes,
     filename: str,
     content_type: str,
-    observacion: str,
+    observacion: str | None,
     area_equipo_detalle: str | None,
     actor: Usuario,
 ) -> OTEvidenciaResponse:
@@ -740,12 +1078,7 @@ def upload_ot_evidencia(
     _ensure_ot_editable(ot)
     _check_field_actor_permission(db, ot, actor)
 
-    obs_clean = observacion.strip()
-    if len(obs_clean) < 2:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="La observación de la evidencia es obligatoria.",
-        )
+    obs_clean = (observacion or "").strip()
 
     normalized_ct = (content_type or "").lower().strip()
     if normalized_ct not in ALLOWED_IMAGE_CONTENT_TYPES:
@@ -792,6 +1125,13 @@ def upload_ot_evidencia(
     )
     try:
         db.add(evidencia)
+        _record_ot_history(
+            db,
+            ot.id,
+            actor,
+            "EVIDENCIA_SUBIDA",
+            f"Subió fotografía ({evidencia.area_equipo_detalle or 'General'}){f': {obs_clean}' if obs_clean else ''}",
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -837,6 +1177,13 @@ def delete_ot_evidencia(
         )
 
     object_key = evidencia.foto_url
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "EVIDENCIA_ELIMINADA",
+        f"Eliminó fotografía: {evidencia.observacion}",
+    )
     db.delete(evidencia)
     db.commit()
     try:
@@ -891,6 +1238,12 @@ def enviar_ot_a_aprobacion(
                 f"La OT '{ot.codigo_ot}' no puede enviarse a aprobación desde el estado {ot.estado.value}."
             ),
         )
+    assigned_ids = _get_ot_assigned_user_ids(db, ot)
+    if actor.rol != RolUsuario.TECNICO and actor.id not in assigned_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cada rol es responsable de su propia firma: el técnico o responsable asignado debe firmar este paso.",
+        )
     _check_field_actor_permission(db, ot, actor)
 
     pending_items = [item for item in ot.checklist_items if not item.completada]
@@ -900,6 +1253,42 @@ def enviar_ot_a_aprobacion(
             detail=(
                 f"Quedan {len(pending_items)} tarea(s) pendientes por marcar en el checklist "
                 "antes de enviar la OT a aprobación."
+            ),
+        )
+
+    missing_obs = [
+        item for item in ot.checklist_items if not (item.observacion or "").strip()
+    ]
+    if missing_obs:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"Falta registrar la observación obligatoria en {len(missing_obs)} actividad(es) "
+                "del checklist antes de firmar y enviar."
+            ),
+        )
+
+    if ot.checklist_items:
+        ev_labels = {(ev.area_equipo_detalle or "").strip() for ev in (ot.evidencias or [])}
+        missing_photo_items = [
+            item
+            for item in ot.checklist_items
+            if (item.descripcion_tarea or "").strip()[:120] not in ev_labels
+        ]
+        if missing_photo_items:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"Cada actividad debe tener por lo menos una fotografía. "
+                    f"Falta foto en {len(missing_photo_items)} actividad(es) antes de firmar y enviar."
+                ),
+            )
+    elif not ot.evidencias:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Debes subir o tomar por lo menos una fotografía de evidencia "
+                "antes de firmar y enviar la OT."
             ),
         )
 
@@ -916,10 +1305,22 @@ def enviar_ot_a_aprobacion(
 
     if data.reporte_trabajo is not None:
         ot.reporte_trabajo = data.reporte_trabajo
-    if data.observaciones_mtto is not None:
+    if not (ot.reporte_trabajo or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="El Reporte Técnico del trabajo es obligatorio antes de firmar y enviar.",
+        )
+
+    final_firma_tec = data.firma_imagen or ot.firma_realizado_img
+    if not (final_firma_tec or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Debes trazar tu firma o adjuntar una imagen de firma antes de enviar la OT.",
+        )
+    ot.firma_realizado_img = final_firma_tec
+
+    if data.observaciones_mtto is not None and actor.rol == RolUsuario.ADMIN:
         ot.observaciones_mtto = data.observaciones_mtto
-    if data.observaciones_produccion is not None:
-        ot.observaciones_produccion = data.observaciones_produccion
 
     ot.realizado_por_id = actor.id
     ot.aprobado_por_id = None
@@ -927,6 +1328,14 @@ def enviar_ot_a_aprobacion(
     ot.verificado_por_id = None
     ot.verificado_at = None
     ot.estado = EstadoOT.PENDIENTE_APROBACION
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "FIRMA_TECNICO",
+        f"Firmó ejecución técnica y envió la OT a aprobación del Jefe de Mantenimiento.",
+    )
 
     db.commit()
     updated = get_ot_or_404(db, ot.id)
@@ -965,8 +1374,29 @@ def aprobar_ot_jefe_mtto(
 
     if data.observaciones_mtto is not None:
         ot.observaciones_mtto = data.observaciones_mtto
+    if not (ot.observaciones_mtto or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Las Observaciones de Mantenimiento son obligatorias antes de aprobar la OT.",
+        )
+
+    final_firma_admin = data.firma_imagen or ot.firma_aprobado_img
+    if not (final_firma_admin or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="El Jefe de Mantenimiento debe trazar su firma o adjuntar una imagen de firma.",
+        )
+    ot.firma_aprobado_img = final_firma_admin
     ot.aprobado_por_id = actor.id
     ot.aprobado_at = datetime.now(timezone.utc)
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "FIRMA_JEFE_MTTO",
+        f"Aprobó la OT como Jefe de Mantenimiento.",
+    )
 
     db.commit()
     updated = get_ot_or_404(db, ot.id)
@@ -1017,9 +1447,24 @@ def verificar_y_cerrar_ot(
 
     if data.observaciones_produccion is not None:
         ot.observaciones_produccion = data.observaciones_produccion
+    final_firma_verif = data.firma_imagen or ot.firma_verificado_img
+    if not (final_firma_verif or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="El Verificador debe trazar su firma o adjuntar una imagen de firma para cerrar la OT.",
+        )
+    ot.firma_verificado_img = final_firma_verif
     ot.verificado_por_id = actor.id
     ot.verificado_at = datetime.now(timezone.utc)
     ot.estado = EstadoOT.CERRADA
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "FIRMA_VERIFICADOR",
+        f"Verificó inocuidad/calidad y cerró la OT.",
+    )
 
     if ot.planificacion_tarea_id is not None:
         plan_tarea = db.get(PlanificacionTarea, ot.planificacion_tarea_id)
@@ -1063,14 +1508,96 @@ def rechazar_ot(
         )
 
     prefix = f"[OBSERVACIÓN {actor.rol.value}]: {data.motivo}"
-    ot.observaciones_mtto = (
-        f"{ot.observaciones_mtto}\n{prefix}" if ot.observaciones_mtto else prefix
-    )
+    if actor.rol == RolUsuario.VERIFICADOR:
+        ot.observaciones_produccion = (
+            f"{ot.observaciones_produccion}\n{prefix}"
+            if ot.observaciones_produccion
+            else prefix
+        )
+    else:
+        ot.observaciones_mtto = (
+            f"{ot.observaciones_mtto}\n{prefix}" if ot.observaciones_mtto else prefix
+        )
     ot.estado = EstadoOT.EN_PROCESO
     ot.aprobado_por_id = None
     ot.aprobado_at = None
     ot.verificado_por_id = None
     ot.verificado_at = None
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "OT_DEVUELTA",
+        f"Devolvió la OT a En Proceso: {data.motivo}",
+    )
+
+    db.commit()
+    updated = get_ot_or_404(db, ot.id)
+
+    notifications: list[WsNotification] = []
+    if actor.rol == RolUsuario.VERIFICADOR:
+        notifications.append(
+            WsNotification(
+                target_user_ids=None,
+                target_role=RolUsuario.ADMIN.value,
+                payload=_build_ot_ws_payload(
+                    "ot.observada",
+                    updated,
+                    actor,
+                    extra={"motivo": data.motivo},
+                ),
+            )
+        )
+    if updated.realizado_por_id:
+        notifications.append(
+            WsNotification(
+                target_user_ids=[updated.realizado_por_id],
+                target_role=None,
+                payload=_build_ot_ws_payload(
+                    "ot.observada",
+                    updated,
+                    actor,
+                    extra={"motivo": data.motivo},
+                ),
+            )
+        )
+    return updated, notifications
+
+
+def reabrir_ot(
+    db: Session,
+    ot_id: int,
+    motivo: str,
+    actor: Usuario,
+) -> tuple[OrdenTrabajo, list[WsNotification]]:
+    """Permite al Jefe de Mantenimiento reabrir una OT (CERRADA o PENDIENTE_APROBACION) a EN_PROCESO conservando firmas previas."""
+    ot = get_ot_or_404(db, ot_id)
+    if ot.estado not in (EstadoOT.PENDIENTE_APROBACION, EstadoOT.CERRADA):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"La OT '{ot.codigo_ot}' ya se encuentra en estado {ot.estado.value}.",
+        )
+
+    motivo_clean = (motivo or "").strip() or "Reabierta por Jefatura para edición."
+    ot.estado = EstadoOT.EN_PROCESO
+    ot.aprobado_por_id = None
+    ot.aprobado_at = None
+    ot.verificado_por_id = None
+    ot.verificado_at = None
+
+    if ot.planificacion_tarea_id is not None:
+        plan_tarea = db.get(PlanificacionTarea, ot.planificacion_tarea_id)
+        if plan_tarea and plan_tarea.estado == EstadoTarea.COMPLETADA:
+            plan_tarea.estado = EstadoTarea.EN_PROCESO
+
+    _record_ot_history(
+        db,
+        ot.id,
+        actor,
+        "OT_REABIERTA",
+        f"Reabrió la OT para edición técnica: {motivo_clean}",
+    )
 
     db.commit()
     updated = get_ot_or_404(db, ot.id)
@@ -1085,7 +1612,7 @@ def rechazar_ot(
                     "ot.observada",
                     updated,
                     actor,
-                    extra={"motivo": data.motivo},
+                    extra={"motivo": motivo_clean},
                 ),
             )
         )
