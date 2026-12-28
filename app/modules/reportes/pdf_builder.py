@@ -305,7 +305,8 @@ class _NumberedCanvas(rl_canvas.Canvas):
 
         self.setFont("Helvetica", 7.2)
         self.setFillColor(SLATE)
-        self.drawString(margin_x, 21, "REV: 05/ 08-05-2026")
+        footer_left = getattr(self, "_footer_left", "REV: 05/ 08-05-2026")
+        self.drawString(margin_x, 21, footer_left)
         self.drawRightString(page_w - margin_x, 21, f"{self._pageNumber} de {page_count}")
 
         self.setFont("Helvetica", 6.5)
@@ -318,8 +319,14 @@ class _NumberedCanvas(rl_canvas.Canvas):
         self.restoreState()
 
 
-def _draw_page_footer(canvas_obj: Any, doc: Any, codigo_formato: str) -> None:
-    # El pie oficial con numeración "X de Y" se dibuja en _NumberedCanvas.
+def _draw_page_footer(
+    canvas_obj: Any,
+    doc: Any,
+    codigo_formato: str,
+    footer_left: str = "REV: 05/ 08-05-2026",
+) -> None:
+    if not getattr(canvas_obj, "_footer_left", None):
+        canvas_obj._footer_left = footer_left
     return None
 
 
@@ -1048,6 +1055,7 @@ def _append_ot_story(
         )
     )
     story.append(sig_table)
+    story.append(Spacer(1, 16))
 
     # 10. CONTROL DE CAMBIOS DE LA OT
     story.append(_section_banner(styles, "CONTROL DE CAMBIOS", total_w))
@@ -1100,6 +1108,17 @@ def _append_ot_story(
     story.append(cc_tbl)
 
 
+def _format_ot_rev_footer(ot: Any) -> str:
+    codigo = str(getattr(ot, "codigo_ot", "") or "")
+    last_part = codigo.split("-")[-1] if "-" in codigo else codigo
+    try:
+        rev_num = f"{int(last_part):02d}"
+    except ValueError:
+        rev_num = f"{int(getattr(ot, 'id', 1) or 1):02d}"
+    fecha_ot = ot.fecha_emision.strftime("%d-%m-%Y") if getattr(ot, "fecha_emision", None) else "—"
+    return f"REV {rev_num}/ {fecha_ot}"
+
+
 def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     buf = io.BytesIO()
     page_size = A4
@@ -1117,10 +1136,11 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     )
     story: list[Any] = []
     _append_ot_story(story, styles, total_w, ot, evidencias_bytes)
+    footer_left = _format_ot_rev_footer(ot)
     doc.build(
         story,
-        onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
-        onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+        onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01", footer_left=footer_left),
+        onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01", footer_left=footer_left),
         canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
@@ -1146,10 +1166,15 @@ def build_ot_lote_pdf(bundle: list[tuple[Any, dict[int, bytes | None]]]) -> byte
         if idx > 0:
             story.append(PageBreak())
         _append_ot_story(story, styles, total_w, ot, ev_bytes)
+    first_ot = bundle[0][0] if bundle else None
+    if first_ot is not None:
+        lote_footer_left = _format_ot_rev_footer(first_ot) if len(bundle) == 1 else f"REV Lote ({len(bundle)} OTs)"
+    else:
+        lote_footer_left = "REV 01"
     doc.build(
         story,
-        onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
-        onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+        onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01", footer_left=lote_footer_left),
+        onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01", footer_left=lote_footer_left),
         canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
