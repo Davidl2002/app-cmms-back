@@ -10,6 +10,7 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
     Image as RLImage,
     PageBreak,
@@ -275,22 +276,51 @@ def _prepare_rl_image(
         return None
 
 
+class _NumberedCanvas(rl_canvas.Canvas):
+    """Canvas personalizado para imprimir numeración 'X de Y' y pie oficial ANDESFOODS."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._saved_page_states: list[dict[str, Any]] = []
+
+    def showPage(self) -> None:
+        self._saved_page_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self) -> None:
+        num_pages = len(self._saved_page_states)
+        for state in self._saved_page_states:
+            self.__dict__.update(state)
+            self._draw_official_footer(num_pages)
+            super().showPage()
+        super().save()
+
+    def _draw_official_footer(self, page_count: int) -> None:
+        self.saveState()
+        page_w, _ = self._pagesize
+        margin_x = 26.0
+        self.setStrokeColor(BORDER_GRAY)
+        self.setLineWidth(0.5)
+        self.line(margin_x, 31, page_w - margin_x, 31)
+
+        self.setFont("Helvetica", 7.2)
+        self.setFillColor(SLATE)
+        self.drawString(margin_x, 21, "REV: 05/ 08-05-2026")
+        self.drawRightString(page_w - margin_x, 21, f"{self._pageNumber} de {page_count}")
+
+        self.setFont("Helvetica", 6.5)
+        self.drawCentredString(
+            page_w / 2.0,
+            11,
+            "La información del presente documento es propiedad exclusiva de ANDESFOODS Cía. Ltda. "
+            "y está prohibida su reproducción parcial y/o total sin autorización.",
+        )
+        self.restoreState()
+
+
 def _draw_page_footer(canvas_obj: Any, doc: Any, codigo_formato: str) -> None:
-    canvas_obj.saveState()
-    canvas_obj.setFont("Helvetica", 7.5)
-    canvas_obj.setFillColor(SLATE)
-    page_w = doc.pagesize[0]
-    canvas_obj.drawString(
-        doc.leftMargin,
-        16,
-        f"ANDESFOODS — Sistema CMMS | Formato Oficial {codigo_formato}",
-    )
-    canvas_obj.drawRightString(
-        page_w - doc.rightMargin,
-        16,
-        f"Página {canvas_obj.getPageNumber()}",
-    )
-    canvas_obj.restoreState()
+    # El pie oficial con numeración "X de Y" se dibuja en _NumberedCanvas.
+    return None
 
 
 # =========================================================
@@ -545,6 +575,7 @@ def build_planificacion_pdf(semana: Any) -> bytes:
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-PSM-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-PSM-01"),
+        canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
 
@@ -1018,6 +1049,56 @@ def _append_ot_story(
     )
     story.append(sig_table)
 
+    # 10. CONTROL DE CAMBIOS DE LA OT
+    story.append(_section_banner(styles, "CONTROL DE CAMBIOS", total_w))
+    historial = list(getattr(ot, "historial", None) or [])
+    cc_rows: list[list[Any]] = [
+        [
+            Paragraph("Fecha / Hora", styles["th"]),
+            Paragraph("Usuario", styles["th"]),
+            Paragraph("Acción", styles["th"]),
+            Paragraph("Detalle del Cambio", styles["th"]),
+        ]
+    ]
+    if not historial:
+        cc_rows.append(
+            [
+                Paragraph("—", styles["td_center"]),
+                Paragraph("—", styles["td_center"]),
+                Paragraph("—", styles["td_center"]),
+                Paragraph("Sin modificaciones registradas.", styles["td"]),
+            ]
+        )
+    else:
+        for h in historial:
+            u_name = h.usuario.nombre_completo if getattr(h, "usuario", None) else "Sistema"
+            accion_txt = str(getattr(h, "accion", "") or "").replace("_", " ").strip()
+            cc_rows.append(
+                [
+                    Paragraph(_fmt_dt(getattr(h, "created_at", None)), styles["td_center"]),
+                    Paragraph(_safe_text(u_name), styles["td"]),
+                    Paragraph(f"<b>{_safe_text(accion_txt)}</b>", styles["td_center"]),
+                    Paragraph(_safe_text(getattr(h, "detalle", "")), styles["td"]),
+                ]
+            )
+    cc_tbl = Table(
+        cc_rows,
+        colWidths=[total_w * 0.16, total_w * 0.22, total_w * 0.18, total_w * 0.44],
+        repeatRows=1,
+    )
+    cc_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+                ("GRID", (0, 0), (-1, -1), 0.5, SLATE),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 3.5),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
+            ]
+        )
+    )
+    story.append(cc_tbl)
+
 
 def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
     buf = io.BytesIO()
@@ -1031,7 +1112,7 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
         leftMargin=margin,
         rightMargin=margin,
         topMargin=margin,
-        bottomMargin=32.0,
+        bottomMargin=40.0,
         title=f"RM-OTC-01_{ot.codigo_ot}",
     )
     story: list[Any] = []
@@ -1040,6 +1121,7 @@ def build_ot_pdf(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+        canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
 
@@ -1056,7 +1138,7 @@ def build_ot_lote_pdf(bundle: list[tuple[Any, dict[int, bytes | None]]]) -> byte
         leftMargin=margin,
         rightMargin=margin,
         topMargin=margin,
-        bottomMargin=32.0,
+        bottomMargin=40.0,
         title="RM-OTC-01_Lote_OTs",
     )
     story: list[Any] = []
@@ -1068,6 +1150,7 @@ def build_ot_lote_pdf(bundle: list[tuple[Any, dict[int, bytes | None]]]) -> byte
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-OTC-01"),
+        canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
 
@@ -1248,6 +1331,7 @@ def build_bitacora_pdf(
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "RM-BTM-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "RM-BTM-01"),
+        canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()
 
@@ -1346,5 +1430,6 @@ def build_tecnicos_pdf(data: dict[str, Any]) -> bytes:
         story,
         onFirstPage=lambda c, d: _draw_page_footer(c, d, "KPI-TEC-01"),
         onLaterPages=lambda c, d: _draw_page_footer(c, d, "KPI-TEC-01"),
+        canvasmaker=_NumberedCanvas,
     )
     return buf.getvalue()

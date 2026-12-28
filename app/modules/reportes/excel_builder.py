@@ -68,6 +68,19 @@ def _fmt_date(d: date | None) -> str:
     return d.strftime("%Y-%m-%d") if d is not None else "—"
 
 
+def _apply_official_footer(ws: Any) -> None:
+    """Configura el pie de página oficial de impresión en Excel."""
+    ws.oddFooter.left.text = "REV: 05/ 08-05-2026"
+    ws.oddFooter.left.size = 8
+    ws.oddFooter.right.text = "&P de &N"
+    ws.oddFooter.right.size = 8
+    ws.oddFooter.center.text = (
+        "\nLa información del presente documento es propiedad exclusiva de ANDESFOODS Cía. Ltda. "
+        "y está prohibida su reproducción parcial y/o total sin autorización."
+    )
+    ws.oddFooter.center.size = 7
+
+
 def _apply_official_banner(
     ws: Any,
     total_cols: int,
@@ -108,6 +121,7 @@ def _apply_official_banner(
     for r in (1, 2):
         for c in range(1, total_cols + 1):
             ws.cell(row=r, column=c).border = HEADER_BORDER
+    _apply_official_footer(ws)
 
 
 def _prepare_xl_image(
