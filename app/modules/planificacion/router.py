@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
@@ -14,13 +14,22 @@ from app.modules.notificaciones.service import dispatch_and_persist_notification
 from app.modules.planificacion import service
 from app.modules.planificacion.models import EstadoTarea
 from app.modules.planificacion.schemas import (
+    HorarioTecnicoLoteUpsert,
+    HorarioTecnicoResponse,
+    MoverTareasSemanaRequest,
+    MoverTareasSemanaResponse,
+    PlanificacionHistorialResponse,
     PlanificacionSemanalCreate,
     PlanificacionSemanalDetalleResponse,
     PlanificacionSemanalResumenResponse,
     PlanificacionSemanalUpdate,
     PlanificacionTareaCreate,
     PlanificacionTareaEstadoUpdate,
+    PlanificacionTareaEvidenciaFotoResponse,
+    PlanificacionTareaEvidenciasResponse,
+    PlanificacionTareaEvidenciasUpdate,
     PlanificacionTareaLoteCreate,
+    PlanificacionTareaManualCreate,
     PlanificacionTareaResponse,
     PlanificacionTareaUpdate,
 )
@@ -224,6 +233,30 @@ async def create_tareas_lote_en_semana(
     return tareas
 
 
+@planificacion_router.post(
+    "/tareas/manual",
+    response_model=PlanificacionTareaResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Crear actividad manual propia (técnico o jefe, sin Plan Maestro)",
+)
+async def create_tarea_manual(
+    payload: PlanificacionTareaManualCreate,
+    current_user: Annotated[
+        Usuario,
+        Depends(require_roles([RolUsuario.TECNICO, RolUsuario.ADMIN, RolUsuario.SUPERADMIN])),
+    ],
+    db: DbDep,
+) -> Any:
+    tarea, notifications = await run_in_threadpool(
+        service.create_tarea_manual,
+        db,
+        payload,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return tarea
+
+
 @planificacion_router.get(
     "/tareas",
     response_model=list[PlanificacionTareaResponse],
@@ -365,3 +398,144 @@ def delete_tarea(
 ) -> Response:
     service.delete_tarea(db, tarea_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@planificacion_router.get(
+    "/tareas/{tarea_id}/evidencias",
+    response_model=PlanificacionTareaEvidenciasResponse,
+    summary="Obtener observaciones, fotos y firma del técnico de una tarea planificada",
+)
+def get_tarea_evidencias(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    return service.get_tarea_evidencias(db, tarea_id, current_user)
+
+
+@planificacion_router.put(
+    "/tareas/{tarea_id}/evidencias",
+    response_model=PlanificacionTareaEvidenciasResponse,
+    summary="Guardar observación y firma (solo 1.er técnico asignado) de una tarea planificada",
+)
+def update_tarea_evidencias(
+    tarea_id: int,
+    payload: PlanificacionTareaEvidenciasUpdate,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Any:
+    return service.update_tarea_evidencias(db, tarea_id, payload, current_user)
+
+
+@planificacion_router.post(
+    "/tareas/{tarea_id}/evidencias/fotos",
+    response_model=PlanificacionTareaEvidenciaFotoResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Subir foto de evidencia a una tarea planificada",
+)
+def upload_tarea_evidencia_foto(
+    tarea_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+    file: UploadFile = File(...),
+) -> Any:
+    return service.upload_tarea_evidencia_foto(db, tarea_id, file, current_user)
+
+
+@planificacion_router.delete(
+    "/tareas/{tarea_id}/evidencias/fotos/{evidencia_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar foto de evidencia de una tarea planificada",
+)
+def delete_tarea_evidencia_foto(
+    tarea_id: int,
+    evidencia_id: int,
+    current_user: AuthUserDep,
+    db: DbDep,
+) -> Response:
+    service.delete_tarea_evidencia_foto(db, tarea_id, evidencia_id, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# =========================================================
+# HORARIOS DE TRABAJO POR TÉCNICO Y DÍA
+# =========================================================
+@planificacion_router.get(
+    "/horarios",
+    response_model=list[HorarioTecnicoResponse],
+    summary="Listar horarios de trabajo por rango de fechas (técnicos ven solo los suyos)",
+)
+def get_horarios_tecnicos(
+    current_user: AuthUserDep,
+    db: DbDep,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+    usuario_id: Annotated[int | None, Query(ge=1)] = None,
+) -> list[Any]:
+    effective_uid = current_user.id if current_user.rol == RolUsuario.TECNICO else usuario_id
+    return service.list_horarios_tecnicos(
+        db,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        usuario_id=effective_uid,
+    )
+
+
+@planificacion_router.put(
+    "/horarios",
+    response_model=list[HorarioTecnicoResponse],
+    summary="Asignar o actualizar horarios de trabajo en lote (Jefe / Superadmin)",
+)
+async def upsert_horarios_lote(
+    payload: HorarioTecnicoLoteUpsert,
+    current_user: AdminOrSuperDep,
+    db: DbDep,
+) -> list[Any]:
+    horarios, notifications = await run_in_threadpool(
+        service.upsert_horarios_lote,
+        db,
+        payload,
+        current_user,
+    )
+    await _dispatch_ws_notifications(notifications)
+    return horarios
+
+
+@planificacion_router.delete(
+    "/horarios/{horario_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar un horario asignado",
+)
+def delete_horario_tecnico(
+    horario_id: int,
+    _current_user: AdminOrSuperDep,
+    db: DbDep,
+) -> Response:
+    service.delete_horario_tecnico(db, horario_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@planificacion_router.get(
+    "/semanas/{planificacion_id}/historial",
+    response_model=list[PlanificacionHistorialResponse],
+    summary="Historial de auditoría de cambios y reprogramaciones de la semana",
+)
+def get_semana_historial(
+    planificacion_id: int,
+    _current_user: AuthUserDep,
+    db: DbDep,
+) -> list[Any]:
+    return service.list_semana_historial(db, planificacion_id)
+
+
+@planificacion_router.post(
+    "/tareas/mover-semana",
+    response_model=MoverTareasSemanaResponse,
+    summary="Mover tareas no completadas a otra semana dejando registro en auditoría",
+)
+def mover_tareas_a_semana(
+    payload: MoverTareasSemanaRequest,
+    current_user: AdminOrSuperDep,
+    db: DbDep,
+) -> dict[str, Any]:
+    return service.mover_tareas_a_semana(db, payload, current_user)

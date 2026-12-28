@@ -22,17 +22,11 @@ from app.core.database import Base
 from app.modules.activos.models import Activo, TipoMantenimiento
 from app.modules.auth.models import Usuario
 from app.modules.ordenes_trabajo.models import OrdenTrabajo
-from app.modules.planificacion.models import EstadoTarea
+from app.modules.planificacion.models import EstadoTarea, PrioridadTarea
 
 
 def _enum_values(enum_cls: type[enum.Enum]) -> list[str]:
     return [str(member.value) for member in enum_cls]
-
-
-class PrioridadTarea(str, enum.Enum):
-    ALTA = "ALTA"
-    MEDIA = "MEDIA"
-    BAJA = "BAJA"
 
 
 bitacora_responsables = Table(
@@ -131,8 +125,15 @@ class BitacoraMantenimiento(Base):
     )
     ot_id: Mapped[int | None] = mapped_column(
         Integer,
-        ForeignKey("ordenes_trabajo.id"),
+        ForeignKey("ordenes_trabajo.id", ondelete="SET NULL"),
         nullable=True,
+        index=True,
+    )
+    planificacion_tarea_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("planificacion_tareas.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
         index=True,
     )
     observaciones: Mapped[str | None] = mapped_column(Text, nullable=True)

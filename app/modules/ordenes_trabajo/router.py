@@ -70,7 +70,7 @@ async def _dispatch_ws_notifications(notifications: list[WsNotification]) -> Non
     summary="Listar Órdenes de Trabajo paginadas y filtrables",
 )
 def get_ordenes_trabajo(
-    _current_user: AuthUserDep,
+    _current_user: ReviewerDep,
     db: DbDep,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,

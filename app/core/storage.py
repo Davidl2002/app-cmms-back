@@ -9,7 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import settings
 
-EvidencePrefix = Literal["ot", "bitacora"]
+EvidencePrefix = Literal["ot", "bitacora", "tareas"]
 
 
 class StorageService:
