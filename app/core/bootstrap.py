@@ -96,7 +96,8 @@ def bootstrap_database(engine: Engine) -> None:
                 "ALTER TABLE ordenes_trabajo "
                 "ADD COLUMN IF NOT EXISTS firma_realizado_img TEXT, "
                 "ADD COLUMN IF NOT EXISTS firma_aprobado_img TEXT, "
-                "ADD COLUMN IF NOT EXISTS firma_verificado_img TEXT"
+                "ADD COLUMN IF NOT EXISTS firma_verificado_img TEXT, "
+                "ADD COLUMN IF NOT EXISTS conciliacion_piezas JSONB"
             )
         )
         conn.execute(
@@ -111,8 +112,105 @@ def bootstrap_database(engine: Engine) -> None:
                 "ALTER TABLE bitacora_mantenimiento "
                 "ADD COLUMN IF NOT EXISTS tiempo_acumulado_seg INTEGER NOT NULL DEFAULT 0, "
                 "ADD COLUMN IF NOT EXISTS inicio_tramo_at TIMESTAMPTZ, "
-                "ADD COLUMN IF NOT EXISTS en_pausa BOOLEAN NOT NULL DEFAULT FALSE"
+                "ADD COLUMN IF NOT EXISTS en_pausa BOOLEAN NOT NULL DEFAULT FALSE, "
+                "ADD COLUMN IF NOT EXISTS planificacion_tarea_id INTEGER UNIQUE REFERENCES planificacion_tareas(id) ON DELETE CASCADE"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE planificacion_tareas "
+                "ADD COLUMN IF NOT EXISTS tipo_mantenimiento tipo_mantenimiento NOT NULL DEFAULT 'PREVENTIVO'::tipo_mantenimiento, "
+                "ADD COLUMN IF NOT EXISTS prioridad prioridad_tarea NOT NULL DEFAULT 'MEDIA'::prioridad_tarea, "
+                "ADD COLUMN IF NOT EXISTS hora_inicio TIME, "
+                "ADD COLUMN IF NOT EXISTS hora_fin TIME, "
+                "ADD COLUMN IF NOT EXISTS primer_responsable_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL, "
+                "ADD COLUMN IF NOT EXISTS evidencia_observacion TEXT, "
+                "ADD COLUMN IF NOT EXISTS evidencia_actualizada_por_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL, "
+                "ADD COLUMN IF NOT EXISTS evidencia_actualizada_at TIMESTAMPTZ, "
+                "ADD COLUMN IF NOT EXISTS firma_tecnico_img TEXT, "
+                "ADD COLUMN IF NOT EXISTS firmado_por_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL, "
+                "ADD COLUMN IF NOT EXISTS firmado_at TIMESTAMPTZ, "
+                "ADD COLUMN IF NOT EXISTS conciliacion_piezas JSONB"
             )
         )
 
     seed_initial_users_if_empty(engine)
+    sync_existing_tareas_to_bitacora(engine)
+
+
+def sync_existing_tareas_to_bitacora(engine: Engine) -> None:
+    """Sincroniza tareas planificadas/manuales existentes hacia bitacora_mantenimiento si aún no tienen espejo."""
+    from sqlalchemy.orm import selectinload
+    from app.modules.bitacora.models import BitacoraEvidencia, BitacoraMantenimiento, PrioridadTarea
+    from app.modules.planificacion.models import EstadoTarea, PlanificacionTarea
+
+    with Session(bind=engine) as db:
+        existing_tarea_ids = set(
+            db.scalars(
+                select(BitacoraMantenimiento.planificacion_tarea_id).where(
+                    BitacoraMantenimiento.planificacion_tarea_id.is_not(None)
+                )
+            ).all()
+        )
+        tareas = list(
+            db.scalars(
+                select(PlanificacionTarea)
+                .options(
+                    selectinload(PlanificacionTarea.responsables),
+                    selectinload(PlanificacionTarea.evidencias),
+                    selectinload(PlanificacionTarea.planificacion),
+                )
+                .where(
+                    PlanificacionTarea.id.notin_(existing_tarea_ids)
+                    if existing_tarea_ids
+                    else True
+                )
+            ).all()
+        )
+        if not tareas:
+            return
+
+        fallback_user = db.scalar(select(Usuario.id).order_by(Usuario.id.asc()))
+        if fallback_user is None:
+            return
+
+        for t in tareas:
+            iso_year, iso_week, _ = t.fecha_programada.isocalendar()
+            reg_por = (
+                t.primer_responsable_id
+                or (t.responsables[0].id if t.responsables else None)
+                or (t.planificacion.creado_por_id if t.planificacion else None)
+                or fallback_user
+            )
+            bit = BitacoraMantenimiento(
+                planificacion_tarea_id=t.id,
+                anio=iso_year,
+                numero_semana=iso_week,
+                activo_id=t.activo_id,
+                equipo_texto=t.area_equipo_texto,
+                unidad_ref=t.unidad_ref,
+                actividad_realizada=t.actividad,
+                estado=t.estado,
+                tipo_mantenimiento=t.tipo_mantenimiento,
+                prioridad=PrioridadTarea.MEDIA,
+                fecha_inicio=t.fecha_programada,
+                fecha_fin=t.fecha_programada if t.estado == EstadoTarea.COMPLETADA else None,
+                tiempo_acumulado_seg=t.tiempo_acumulado_seg,
+                inicio_tramo_at=t.inicio_tramo_at,
+                en_pausa=t.en_pausa,
+                observaciones=t.evidencia_observacion,
+                registrado_por_id=reg_por,
+                responsables=list(t.responsables),
+            )
+            db.add(bit)
+            db.flush()
+            for ev in t.evidencias or []:
+                db.add(
+                    BitacoraEvidencia(
+                        bitacora_id=bit.id,
+                        observacion=t.evidencia_observacion,
+                        foto_url=ev.foto_url,
+                        subido_por_id=ev.subido_por_id,
+                    )
+                )
+        db.commit()

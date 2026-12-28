@@ -245,10 +245,13 @@ def list_bitacora(
         filters.append(BitacoraMantenimiento.ot_id.is_(None))
     if responsable_id is not None:
         filters.append(
-            BitacoraMantenimiento.id.in_(
-                select(bitacora_responsables.c.bitacora_id).where(
-                    bitacora_responsables.c.usuario_id == responsable_id
-                )
+            or_(
+                BitacoraMantenimiento.registrado_por_id == responsable_id,
+                BitacoraMantenimiento.id.in_(
+                    select(bitacora_responsables.c.bitacora_id).where(
+                        bitacora_responsables.c.usuario_id == responsable_id
+                    )
+                ),
             )
         )
     if q and q.strip():

@@ -83,6 +83,7 @@ def download_planificacion_excel(
     return _file_response(content, filename, XLSX_MIME)
 
 
+
 @reportes_router.get(
     "/planificacion/id/{planificacion_id}/pdf",
     summary="Exportar Planificación Semanal (RM-PSM-01) por ID en PDF",
@@ -117,6 +118,7 @@ def download_planificacion_id_excel(
     return _file_response(content, filename, XLSX_MIME)
 
 
+
 # =========================================================
 # 2. ORDEN DE TRABAJO CON FOTOS Y FIRMAS (RM-OTC-01)
 # =========================================================
@@ -148,6 +150,7 @@ def download_ot_lote_excel(
     return _file_response(content, filename, XLSX_MIME)
 
 
+
 @reportes_router.get(
     "/ot/{ot_id}/pdf",
     summary="Exportar Orden de Trabajo (RM-OTC-01) en PDF con fotos de MinIO y firmas digitales",
@@ -172,6 +175,7 @@ def download_ot_excel(
 ) -> Response:
     content, filename = service.export_orden_trabajo(db, ot_id=ot_id, formato="excel")
     return _file_response(content, filename, XLSX_MIME)
+
 
 
 # =========================================================
@@ -255,6 +259,7 @@ def download_bitacora_excel(
     return _file_response(content, filename, XLSX_MIME)
 
 
+
 # =========================================================
 # 4. REPORTE POR TÉCNICOS (HORAS Y TAREAS)
 # =========================================================
@@ -323,3 +328,22 @@ def download_reporte_tecnicos_excel(
         tecnico_ids=tecnico_ids,
     )
     return _file_response(content, filename, XLSX_MIME)
+
+
+
+@reportes_router.get(
+    "/dashboard-kpis",
+    summary="Obtener KPIs en tiempo real para el Dashboard (diferenciado por rol)",
+)
+def get_dashboard_kpis(
+    current_user: AuthUserDep,
+    db: DbDep,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+) -> dict:
+    return service.get_dashboard_kpis(
+        db,
+        actor=current_user,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+    )

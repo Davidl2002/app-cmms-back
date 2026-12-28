@@ -173,6 +173,7 @@ def serialize_ot_detalle(ot: OrdenTrabajo, db: Session | None = None) -> OrdenTr
         firma_realizado_img=ot.firma_realizado_img,
         firma_aprobado_img=ot.firma_aprobado_img,
         firma_verificado_img=ot.firma_verificado_img,
+        conciliacion_piezas=list(ot.conciliacion_piezas or []),
         created_at=ot.created_at,
         updated_at=ot.updated_at,
         activo=ot.activo,
@@ -499,6 +500,7 @@ def create_orden_trabajo(
                     joinedload(PlanificacionTarea.activo).joinedload(Activo.ubicacion),
                     joinedload(PlanificacionTarea.plan_maestro),
                     selectinload(PlanificacionTarea.responsables),
+                    selectinload(PlanificacionTarea.evidencias),
                 )
                 .where(PlanificacionTarea.id.in_(requested_tarea_ids))
             ).all()
@@ -520,6 +522,14 @@ def create_orden_trabajo(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Solo puedes generar una OT de tareas planificadas asignadas a ti.",
                 )
+            if pt.estado != EstadoTarea.COMPLETADA:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"La actividad '{pt.actividad}' aún no está completada "
+                        f"(estado: {pt.estado.value}). Solo se pueden incluir actividades completadas en una OT."
+                    ),
+                )
 
         if len(selected_tareas) == 1:
             plan_tarea = selected_tareas[0]
@@ -527,6 +537,8 @@ def create_orden_trabajo(
                 activo_id = plan_tarea.activo_id
             if plan_maestro_id is None:
                 plan_maestro_id = plan_tarea.plan_maestro_id
+            if tipo_mtto is None and plan_tarea.tipo_mantenimiento:
+                tipo_mtto = plan_tarea.tipo_mantenimiento
             if area_zona is None and plan_tarea.area_equipo_texto:
                 area_zona = plan_tarea.area_equipo_texto
             if unidad_ref is None:
@@ -536,6 +548,8 @@ def create_orden_trabajo(
             if realizado_por_id is None:
                 if actor.rol == RolUsuario.TECNICO:
                     realizado_por_id = actor.id
+                elif plan_tarea.primer_responsable_id:
+                    realizado_por_id = plan_tarea.primer_responsable_id
                 elif plan_tarea.responsables:
                     realizado_por_id = plan_tarea.responsables[0].id
             fallback_checklist_desc = plan_tarea.actividad
@@ -576,6 +590,9 @@ def create_orden_trabajo(
                     realizado_por_id = actor.id
                 else:
                     for t in selected_tareas:
+                        if t.primer_responsable_id:
+                            realizado_por_id = t.primer_responsable_id
+                            break
                         if t.responsables:
                             realizado_por_id = t.responsables[0].id
                             break
@@ -638,6 +655,26 @@ def create_orden_trabajo(
     fecha_emision = data.fecha_emision or date.today()
     codigo_ot = _generate_next_codigo_ot(db, fecha_emision.year)
 
+    # Pre-cargar firma y reporte técnico desde las tareas planificadas seleccionadas
+    pre_firma_tecnico_img: str | None = None
+    pre_firmado_at: datetime | None = None
+    obs_parts: list[str] = []
+    pre_piezas: list[dict[str, str]] = []
+    for t in selected_tareas:
+        if t.evidencia_observacion:
+            obs_parts.append(t.evidencia_observacion)
+        if t.conciliacion_piezas:
+            pre_piezas.extend(list(t.conciliacion_piezas))
+        if not pre_firma_tecnico_img and t.firma_tecnico_img:
+            pre_firma_tecnico_img = t.firma_tecnico_img
+            pre_firmado_at = t.firmado_at
+            if realizado_por_id is None:
+                realizado_por_id = t.firmado_por_id or t.primer_responsable_id
+
+    pre_reporte_trabajo = data.reporte_trabajo
+    if not pre_reporte_trabajo and obs_parts:
+        pre_reporte_trabajo = " | ".join(dict.fromkeys(obs_parts))
+
     ot = OrdenTrabajo(
         codigo_ot=codigo_ot,
         planificacion_tarea_id=primary_plan_tarea_id,
@@ -648,14 +685,37 @@ def create_orden_trabajo(
         cantidad_unidades=cantidad_unidades,
         tipo_mantenimiento=tipo_mtto or TipoMantenimiento.PREVENTIVO,
         fecha_emision=fecha_emision,
-        reporte_trabajo=data.reporte_trabajo,
+        reporte_trabajo=pre_reporte_trabajo,
         observaciones_mtto=data.observaciones_mtto,
         observaciones_produccion=data.observaciones_produccion,
-        estado=EstadoOT.ABIERTA,
+        estado=EstadoOT.PENDIENTE_APROBACION if pre_firma_tecnico_img else EstadoOT.ABIERTA,
         realizado_por_id=realizado_por_id,
+        fecha_fin=pre_firmado_at,
+        firma_realizado_img=pre_firma_tecnico_img,
+        conciliacion_piezas=pre_piezas or None,
     )
     db.add(ot)
     db.flush()
+
+    def _import_tarea_evidencias(tarea_obj: PlanificacionTarea, desc_label: str) -> None:
+        from app.modules.bitacora.models import BitacoraMantenimiento
+        bit_mirror = db.scalar(
+            select(BitacoraMantenimiento).where(
+                BitacoraMantenimiento.planificacion_tarea_id == tarea_obj.id
+            )
+        )
+        if bit_mirror is not None:
+            bit_mirror.ot_id = ot.id
+        for ev in tarea_obj.evidencias or []:
+            db.add(
+                OTEvidencia(
+                    ot_id=ot.id,
+                    observacion=tarea_obj.evidencia_observacion or f"Evidencia de {tarea_obj.actividad}",
+                    area_equipo_detalle=desc_label[:120],
+                    foto_url=ev.foto_url,
+                    subido_por_id=ev.subido_por_id,
+                )
+            )
 
     # 5. Poblado automático de ot_tareas_checklist por múltiples tareas, grupo_ot o individual
     added_pm_ids: set[int] = set()
@@ -675,8 +735,13 @@ def create_orden_trabajo(
                     plan_maestro_id=t.plan_maestro_id,
                     planificacion_tarea_id=t.id,
                     descripcion_tarea=desc,
+                    completada=bool(t.evidencia_observacion or t.estado == EstadoTarea.COMPLETADA),
+                    observacion=t.evidencia_observacion,
+                    completada_por_id=t.evidencia_actualizada_por_id or t.primer_responsable_id,
+                    completada_at=t.evidencia_actualizada_at,
                 )
             )
+            _import_tarea_evidencias(t, desc)
             if t.plan_maestro_id:
                 added_pm_ids.add(t.plan_maestro_id)
     elif resolved_grupo_ot is not None:
@@ -701,35 +766,75 @@ def create_orden_trabajo(
                     + (f" y activo_id={activo_id}." if activo_id else ".")
                 ),
             )
+        single_t = selected_tareas[0] if len(selected_tareas) == 1 else None
         for idx, g_task in enumerate(grupo_tasks):
+            is_linked = idx == 0 and single_t is not None
             db.add(
                 OTTareaChecklist(
                     ot_id=ot.id,
                     plan_maestro_id=g_task.id,
                     planificacion_tarea_id=primary_plan_tarea_id if idx == 0 else None,
                     descripcion_tarea=g_task.actividad,
+                    completada=bool(
+                        is_linked and (single_t.evidencia_observacion or single_t.estado == EstadoTarea.COMPLETADA)
+                    ),
+                    observacion=single_t.evidencia_observacion if is_linked else None,
+                    completada_por_id=(
+                        (single_t.evidencia_actualizada_por_id or single_t.primer_responsable_id)
+                        if is_linked
+                        else None
+                    ),
+                    completada_at=single_t.evidencia_actualizada_at if is_linked else None,
                 )
             )
+            if is_linked:
+                _import_tarea_evidencias(single_t, g_task.actividad)
             added_pm_ids.add(g_task.id)
     elif pm_ref is not None:
+        single_t = selected_tareas[0] if len(selected_tareas) == 1 else None
         db.add(
             OTTareaChecklist(
                 ot_id=ot.id,
                 plan_maestro_id=pm_ref.id,
                 planificacion_tarea_id=primary_plan_tarea_id,
                 descripcion_tarea=pm_ref.actividad,
+                completada=bool(
+                    single_t and (single_t.evidencia_observacion or single_t.estado == EstadoTarea.COMPLETADA)
+                ),
+                observacion=single_t.evidencia_observacion if single_t else None,
+                completada_por_id=(
+                    (single_t.evidencia_actualizada_por_id or single_t.primer_responsable_id)
+                    if single_t
+                    else None
+                ),
+                completada_at=single_t.evidencia_actualizada_at if single_t else None,
             )
         )
+        if single_t is not None:
+            _import_tarea_evidencias(single_t, pm_ref.actividad)
         added_pm_ids.add(pm_ref.id)
     elif fallback_checklist_desc and not data.checklist_items:
+        single_t = selected_tareas[0] if len(selected_tareas) == 1 else None
         db.add(
             OTTareaChecklist(
                 ot_id=ot.id,
                 plan_maestro_id=None,
                 planificacion_tarea_id=primary_plan_tarea_id,
                 descripcion_tarea=fallback_checklist_desc,
+                completada=bool(
+                    single_t and (single_t.evidencia_observacion or single_t.estado == EstadoTarea.COMPLETADA)
+                ),
+                observacion=single_t.evidencia_observacion if single_t else None,
+                completada_por_id=(
+                    (single_t.evidencia_actualizada_por_id or single_t.primer_responsable_id)
+                    if single_t
+                    else None
+                ),
+                completada_at=single_t.evidencia_actualizada_at if single_t else None,
             )
         )
+        if single_t is not None:
+            _import_tarea_evidencias(single_t, fallback_checklist_desc)
 
     for manual_item in data.checklist_items:
         if manual_item.plan_maestro_id and manual_item.plan_maestro_id in added_pm_ids:
@@ -875,6 +980,7 @@ def add_checklist_item(
     plan_maestro_id = data.plan_maestro_id
     descripcion = data.descripcion_tarea
 
+    pt: PlanificacionTarea | None = None
     if data.planificacion_tarea_id is not None:
         assigned_map = get_assigned_planificacion_tareas_map(db)
         if data.planificacion_tarea_id in assigned_map:
@@ -887,13 +993,24 @@ def add_checklist_item(
             )
         pt = db.scalar(
             select(PlanificacionTarea)
-            .options(joinedload(PlanificacionTarea.activo))
+            .options(
+                joinedload(PlanificacionTarea.activo),
+                selectinload(PlanificacionTarea.evidencias),
+            )
             .where(PlanificacionTarea.id == data.planificacion_tarea_id)
         )
         if pt is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Tarea planificada con id {data.planificacion_tarea_id} no encontrada.",
+            )
+        if pt.estado != EstadoTarea.COMPLETADA:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"La actividad '{pt.actividad}' aún no está completada "
+                    f"(estado: {pt.estado.value}). Solo se pueden incluir actividades completadas en una OT."
+                ),
             )
         if plan_maestro_id is None:
             plan_maestro_id = pt.plan_maestro_id
@@ -912,14 +1029,49 @@ def add_checklist_item(
             detail=f"Tarea del Plan Maestro con id {plan_maestro_id} no encontrada.",
         )
 
+    final_desc = descripcion or "Actividad de mantenimiento"
     item = OTTareaChecklist(
         ot_id=ot.id,
         plan_maestro_id=plan_maestro_id,
         planificacion_tarea_id=data.planificacion_tarea_id,
-        descripcion_tarea=descripcion or "Actividad de mantenimiento",
-        observacion=data.observacion,
+        descripcion_tarea=final_desc,
+        observacion=data.observacion if data.observacion is not None else (pt.evidencia_observacion if pt else None),
+        completada=bool(pt and (pt.evidencia_observacion or pt.estado == EstadoTarea.COMPLETADA)),
+        completada_por_id=(pt.evidencia_actualizada_por_id or pt.primer_responsable_id) if pt else None,
+        completada_at=pt.evidencia_actualizada_at if pt else None,
     )
     db.add(item)
+    if pt is not None:
+        from app.modules.bitacora.models import BitacoraMantenimiento
+        bit_mirror = db.scalar(
+            select(BitacoraMantenimiento).where(
+                BitacoraMantenimiento.planificacion_tarea_id == pt.id
+            )
+        )
+        if bit_mirror is not None:
+            bit_mirror.ot_id = ot.id
+        for ev in pt.evidencias or []:
+            db.add(
+                OTEvidencia(
+                    ot_id=ot.id,
+                    observacion=pt.evidencia_observacion or f"Evidencia de {pt.actividad}",
+                    area_equipo_detalle=final_desc[:120],
+                    foto_url=ev.foto_url,
+                    subido_por_id=ev.subido_por_id,
+                )
+            )
+        if not ot.firma_realizado_img and pt.firma_tecnico_img:
+            ot.firma_realizado_img = pt.firma_tecnico_img
+            if ot.realizado_por_id is None:
+                ot.realizado_por_id = pt.firmado_por_id or pt.primer_responsable_id
+            if ot.fecha_fin is None:
+                ot.fecha_fin = pt.firmado_at
+            if ot.estado in (EstadoOT.ABIERTA, EstadoOT.EN_PROCESO):
+                ot.estado = EstadoOT.PENDIENTE_APROBACION
+        if pt.conciliacion_piezas:
+            existing_piezas = list(ot.conciliacion_piezas or [])
+            existing_piezas.extend(list(pt.conciliacion_piezas))
+            ot.conciliacion_piezas = existing_piezas
     _record_ot_history(
         db,
         ot.id,
@@ -1358,7 +1510,9 @@ def aprobar_ot_jefe_mtto(
 ) -> tuple[OrdenTrabajo, list[WsNotification]]:
     """Firma del Jefe de Mantenimiento (ADMIN/SUPERADMIN) -> Notifica a VERIFICADOR."""
     ot = get_ot_or_404(db, ot_id)
-    if ot.estado != EstadoOT.PENDIENTE_APROBACION:
+    if ot.estado != EstadoOT.PENDIENTE_APROBACION and not (
+        ot.estado == EstadoOT.EN_PROCESO and bool((ot.firma_realizado_img or "").strip())
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -1366,6 +1520,8 @@ def aprobar_ot_jefe_mtto(
                 f"(estado actual: {ot.estado.value})."
             ),
         )
+    if ot.estado == EstadoOT.EN_PROCESO:
+        ot.estado = EstadoOT.PENDIENTE_APROBACION
     if ot.aprobado_por_id is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1620,18 +1776,45 @@ def reabrir_ot(
 
 
 def delete_orden_trabajo(db: Session, ot_id: int) -> None:
+    from sqlalchemy import update
+    from app.modules.bitacora.models import BitacoraEvidencia, BitacoraMantenimiento
+    from app.modules.planificacion.models import PlanificacionTareaEvidencia
+
     ot = get_ot_or_404(db, ot_id)
     if ot.estado == EstadoOT.CERRADA:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"No se puede eliminar la OT '{ot.codigo_ot}' porque ya está CERRADA y auditada.",
         )
-    keys_to_delete = [ev.foto_url for ev in ot.evidencias]
+
+    # Desvincular registros de bitácora que referencien esta OT antes de eliminarla
+    db.execute(
+        update(BitacoraMantenimiento)
+        .where(BitacoraMantenimiento.ot_id == ot_id)
+        .values(ot_id=None)
+    )
+
+    candidate_keys = [ev.foto_url for ev in ot.evidencias]
     db.delete(ot)
     db.commit()
-    for key in keys_to_delete:
-        try:
-            storage_service.delete_file(key)
-        except Exception:
-            pass
+
+    # No borrar de S3/Backblaze B2 si la foto sigue referenciada en Tareas o Bitácora
+    for key in candidate_keys:
+        still_used = bool(
+            db.scalar(
+                select(PlanificacionTareaEvidencia.id)
+                .where(PlanificacionTareaEvidencia.foto_url == key)
+                .limit(1)
+            )
+            or db.scalar(
+                select(BitacoraEvidencia.id)
+                .where(BitacoraEvidencia.foto_url == key)
+                .limit(1)
+            )
+        )
+        if not still_used:
+            try:
+                storage_service.delete_file(key)
+            except Exception:
+                pass
 

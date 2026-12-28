@@ -1,5 +1,6 @@
 from datetime import date, datetime
 import enum
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -8,6 +9,7 @@ from sqlalchemy import (
     Enum as SAEnum,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     func,
@@ -106,6 +108,10 @@ class OrdenTrabajo(Base):
     firma_realizado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
     firma_aprobado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
     firma_verificado_img: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conciliacion_piezas: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

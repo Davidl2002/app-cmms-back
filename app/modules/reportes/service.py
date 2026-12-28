@@ -324,3 +324,198 @@ def export_tecnicos_report(
     if formato == "pdf":
         return pdf_builder.build_tecnicos_pdf(data), f"{base_name}.pdf"
     return excel_builder.build_tecnicos_excel(data), f"{base_name}.xlsx"
+
+
+def get_dashboard_kpis(
+    db: Session,
+    actor: Any,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+) -> dict[str, Any]:
+    """Calcula KPIs en tiempo real diferenciados para Jefatura/Verificador y para Técnico."""
+    from sqlalchemy import or_
+    from sqlalchemy.orm import joinedload, selectinload
+    from app.modules.activos.models import Activo, EstadoActivo, TipoMantenimiento
+    from app.modules.auth.models import RolUsuario
+    from app.modules.bitacora.models import BitacoraMantenimiento, PrioridadTarea, bitacora_responsables
+    from app.modules.ordenes_trabajo.models import EstadoOT, OrdenTrabajo
+    from app.modules.planificacion.models import (
+        EstadoTarea,
+        PlanificacionTarea,
+        planificacion_tarea_responsables,
+    )
+
+    is_tecnico = actor.rol == RolUsuario.TECNICO
+    hoy = date.today()
+
+    # 1. Tareas (Planificadas y Manuales)
+    t_stmt = select(PlanificacionTarea).options(
+        joinedload(PlanificacionTarea.activo),
+        selectinload(PlanificacionTarea.evidencias),
+    )
+    if fecha_desde is not None:
+        t_stmt = t_stmt.where(PlanificacionTarea.fecha_programada >= fecha_desde)
+    if fecha_hasta is not None:
+        t_stmt = t_stmt.where(PlanificacionTarea.fecha_programada <= fecha_hasta)
+    if is_tecnico:
+        t_stmt = t_stmt.where(
+            PlanificacionTarea.id.in_(
+                select(planificacion_tarea_responsables.c.planificacion_tarea_id).where(
+                    planificacion_tarea_responsables.c.usuario_id == actor.id
+                )
+            )
+        )
+    tareas = list(db.scalars(t_stmt).all())
+
+    t_total = len(tareas)
+    t_comp = sum(1 for t in tareas if t.estado == EstadoTarea.COMPLETADA)
+    t_proc = sum(1 for t in tareas if t.estado == EstadoTarea.EN_PROCESO)
+    t_pend = sum(1 for t in tareas if t.estado == EstadoTarea.PENDIENTE)
+    t_cumplimiento = round((t_comp / t_total) * 100, 1) if t_total > 0 else 0.0
+    horas_reales = round(sum((t.tiempo_acumulado_seg or 0) for t in tareas) / 3600.0, 2)
+    horas_estimadas = round(sum((t.tiempo_estimado_min or 0) for t in tareas) / 60.0, 2)
+
+    por_tipo = {k.value: 0 for k in TipoMantenimiento}
+    por_prioridad = {k.value: 0 for k in PrioridadTarea}
+    for t in tareas:
+        tv = t.tipo_mantenimiento.value if hasattr(t.tipo_mantenimiento, "value") else str(t.tipo_mantenimiento)
+        pv = t.prioridad.value if hasattr(t.prioridad, "value") else str(t.prioridad)
+        por_tipo[tv] = por_tipo.get(tv, 0) + 1
+        por_prioridad[pv] = por_prioridad.get(pv, 0) + 1
+
+    # 2. Bitácora
+    b_stmt = select(BitacoraMantenimiento)
+    if fecha_desde is not None:
+        b_stmt = b_stmt.where(BitacoraMantenimiento.fecha_inicio >= fecha_desde)
+    if fecha_hasta is not None:
+        b_stmt = b_stmt.where(BitacoraMantenimiento.fecha_inicio <= fecha_hasta)
+    if is_tecnico:
+        b_stmt = b_stmt.where(
+            or_(
+                BitacoraMantenimiento.registrado_por_id == actor.id,
+                BitacoraMantenimiento.id.in_(
+                    select(bitacora_responsables.c.bitacora_id).where(
+                        bitacora_responsables.c.usuario_id == actor.id
+                    )
+                ),
+            )
+        )
+    bitacoras = list(db.scalars(b_stmt).all())
+    b_total = len(bitacoras)
+    b_comp = sum(1 for b in bitacoras if b.estado == EstadoTarea.COMPLETADA)
+    b_alta = sum(1 for b in bitacoras if b.prioridad == PrioridadTarea.ALTA)
+    b_escaladas = 0 if is_tecnico else sum(1 for b in bitacoras if b.ot_id is not None)
+
+    result: dict[str, Any] = {
+        "rol": actor.rol.value if hasattr(actor.rol, "value") else str(actor.rol),
+        "fecha_desde": fecha_desde.isoformat() if fecha_desde else None,
+        "fecha_hasta": fecha_hasta.isoformat() if fecha_hasta else None,
+        "tareas": {
+            "total": t_total,
+            "completadas": t_comp,
+            "en_proceso": t_proc,
+            "pendientes": t_pend,
+            "cumplimiento_pct": t_cumplimiento,
+            "horas_reales": horas_reales,
+            "horas_estimadas": horas_estimadas,
+            "por_tipo": por_tipo,
+            "por_prioridad": por_prioridad,
+        },
+        "bitacora": {
+            "total": b_total,
+            "completadas": b_comp,
+            "pendientes": b_total - b_comp,
+            "prioridad_alta": b_alta,
+            "escaladas_ot": b_escaladas,
+        },
+    }
+
+    if is_tecnico:
+        tareas_hoy = [t for t in tareas if t.fecha_programada == hoy]
+        activas = sorted(
+            [t for t in tareas if t.estado in (EstadoTarea.PENDIENTE, EstadoTarea.EN_PROCESO)],
+            key=lambda x: (x.fecha_programada, x.id),
+        )[:6]
+        result["tecnico"] = {
+            "tareas_hoy": len(tareas_hoy),
+            "pendientes_hoy": sum(1 for t in tareas_hoy if t.estado != EstadoTarea.COMPLETADA),
+            "sin_evidencia": sum(
+                1
+                for t in tareas
+                if t.estado != EstadoTarea.COMPLETADA
+                and (not (t.evidencia_observacion or "").strip() or len(t.evidencias or []) == 0)
+            ),
+            "pendientes_firma": sum(
+                1
+                for t in tareas
+                if (t.primer_responsable_id == actor.id) and not t.firma_tecnico_img
+            ),
+            "proximas_tareas": [
+                {
+                    "id": t.id,
+                    "fecha_programada": t.fecha_programada.isoformat(),
+                    "actividad": t.actividad,
+                    "equipo": (
+                        f"{t.activo.codigo_activo} · {t.activo.nombre}"
+                        if t.activo
+                        else (t.area_equipo_texto or "General")
+                    ),
+                    "estado": t.estado.value if hasattr(t.estado, "value") else str(t.estado),
+                    "prioridad": t.prioridad.value if hasattr(t.prioridad, "value") else str(t.prioridad),
+                    "tipo_mantenimiento": (
+                        t.tipo_mantenimiento.value
+                        if hasattr(t.tipo_mantenimiento, "value")
+                        else str(t.tipo_mantenimiento)
+                    ),
+                    "en_pausa": t.en_pausa,
+                }
+                for t in activas
+            ],
+        }
+        return result
+
+    # 3. Órdenes de Trabajo (solo Jefe / Superadmin / Verificador)
+    ot_stmt = select(OrdenTrabajo)
+    if fecha_desde is not None:
+        ot_stmt = ot_stmt.where(OrdenTrabajo.fecha_emision >= fecha_desde)
+    if fecha_hasta is not None:
+        ot_stmt = ot_stmt.where(OrdenTrabajo.fecha_emision <= fecha_hasta)
+    ots = list(db.scalars(ot_stmt).all())
+    ot_total = len(ots)
+    ot_abiertas = sum(1 for o in ots if o.estado == EstadoOT.ABIERTA)
+    ot_proc = sum(1 for o in ots if o.estado == EstadoOT.EN_PROCESO)
+    ot_pend_aprob = sum(1 for o in ots if o.estado == EstadoOT.PENDIENTE_APROBACION)
+    ot_cerradas = sum(1 for o in ots if o.estado == EstadoOT.CERRADA)
+
+    # 4. Activos
+    activos = list(db.scalars(select(Activo)).all())
+    a_total = len(activos)
+    a_op = sum(1 for a in activos if a.estado == EstadoActivo.OPERATIVO)
+    a_mtto = sum(1 for a in activos if a.estado == EstadoActivo.MANTENIMIENTO)
+    a_fuera = sum(1 for a in activos if a.estado == EstadoActivo.FUERA_DE_SERVICIO)
+
+    # 5. Ranking productividad por técnico
+    tec_rep = get_reporte_tecnicos(db, fecha_desde=fecha_desde, fecha_hasta=fecha_hasta)
+    tec_items = sorted(
+        tec_rep.get("items", []),
+        key=lambda x: (x.get("tareas_completadas", 0), x.get("horas_trabajadas", 0)),
+        reverse=True,
+    )
+
+    result["ordenes_trabajo"] = {
+        "total": ot_total,
+        "abiertas": ot_abiertas,
+        "en_proceso": ot_proc,
+        "pendientes_aprobacion": ot_pend_aprob,
+        "cerradas": ot_cerradas,
+        "tasa_cierre_pct": round((ot_cerradas / ot_total) * 100, 1) if ot_total > 0 else 0.0,
+    }
+    result["activos"] = {
+        "total": a_total,
+        "operativos": a_op,
+        "mantenimiento": a_mtto,
+        "fuera_servicio": a_fuera,
+        "disponibilidad_pct": round((a_op / a_total) * 100, 1) if a_total > 0 else 0.0,
+    }
+    result["tecnicos_ranking"] = tec_items[:10]
+    return result

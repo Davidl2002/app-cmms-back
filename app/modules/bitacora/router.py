@@ -51,7 +51,7 @@ async def _dispatch_ws_notifications(notifications: list[WsNotification]) -> Non
     summary="Listar registros de bitácora paginados y filtrables (fecha, semana, equipo, prioridad)",
 )
 def get_bitacora(
-    _current_user: AuthUserDep,
+    current_user: AuthUserDep,
     db: DbDep,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
@@ -73,6 +73,9 @@ def get_bitacora(
         Query(description="Buscar en equipo, hallazgo, actividad, observaciones o activo"),
     ] = None,
 ) -> dict[str, Any]:
+    effective_responsable_id = (
+        current_user.id if current_user.rol == RolUsuario.TECNICO else responsable_id
+    )
     return service.list_bitacora(
         db,
         page=page,
@@ -85,7 +88,7 @@ def get_bitacora(
         prioridad=prioridad,
         estado=estado,
         tipo_mantenimiento=tipo_mantenimiento,
-        responsable_id=responsable_id,
+        responsable_id=effective_responsable_id,
         tiene_ot=tiene_ot,
         q=q,
     )
@@ -103,6 +106,13 @@ def get_mis_registros_bitacora(
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
     anio: Annotated[int | None, Query(ge=2020, le=2100)] = None,
     numero_semana: Annotated[int | None, Query(ge=1, le=53)] = None,
+    fecha_desde: Annotated[date | None, Query()] = None,
+    fecha_hasta: Annotated[date | None, Query()] = None,
+    prioridad: Annotated[PrioridadTarea | None, Query()] = None,
+    estado: Annotated[EstadoTarea | None, Query()] = None,
+    tipo_mantenimiento: Annotated[TipoMantenimiento | None, Query()] = None,
+    tiene_ot: Annotated[bool | None, Query()] = None,
+    q: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
     return service.list_bitacora(
         db,
@@ -110,6 +120,13 @@ def get_mis_registros_bitacora(
         page_size=page_size,
         anio=anio,
         numero_semana=numero_semana,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        prioridad=prioridad,
+        estado=estado,
+        tipo_mantenimiento=tipo_mantenimiento,
+        tiene_ot=tiene_ot,
+        q=q,
         responsable_id=current_user.id,
     )
 
