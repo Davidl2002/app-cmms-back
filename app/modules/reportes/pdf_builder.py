@@ -193,8 +193,6 @@ def _official_header_table(
     now_ec = datetime.now(EC_TZ).strftime("%Y-%m-%d %H:%M")
     meta_lines = [
         f"<b>Código:</b> {_safe_text(codigo_formato)}",
-        "<b>Versión:</b> 01",
-        f"<b>Emisión:</b> {now_ec}",
     ]
     if referencia_extra:
         meta_lines.append(referencia_extra)
@@ -367,91 +365,181 @@ def build_planificacion_pdf(semana: Any) -> bytes:
     story.append(sum_tbl)
     story.append(Spacer(1, 10))
 
-    headers = [
-        Paragraph("Fecha", styles["th"]),
-        Paragraph("Código / Equipo o Área", styles["th"]),
-        Paragraph("Actividad Programada", styles["th"]),
-        Paragraph("Unidad / Lote", styles["th"]),
-        Paragraph("Frec.", styles["th"]),
-        Paragraph("Min.", styles["th"]),
-        Paragraph("Responsables / Apoyo", styles["th"]),
-        Paragraph("Estado", styles["th"]),
+    def _build_tareas_table(items: list[Any], empty_msg: str, header_bg: Any) -> Table:
+        headers = [
+            Paragraph("Fecha", styles["th"]),
+            Paragraph("Código / Equipo o Área", styles["th"]),
+            Paragraph("Actividad Programada", styles["th"]),
+            Paragraph("Unidad / Lote", styles["th"]),
+            Paragraph("Frec.", styles["th"]),
+            Paragraph("Min.", styles["th"]),
+            Paragraph("Responsables / Apoyo", styles["th"]),
+            Paragraph("Estado", styles["th"]),
+        ]
+        t_rows: list[list[Any]] = [headers]
+        if not items:
+            t_rows.append(
+                [Paragraph(empty_msg, styles["td_center"]), "", "", "", "", "", "", ""]
+            )
+        else:
+            for t in items:
+                if t.activo:
+                    equipo_str = f"<b>{_safe_text(t.activo.codigo_activo)}</b><br/>{_safe_text(t.activo.nombre)}"
+                else:
+                    equipo_str = _safe_text(t.area_equipo_texto)
+
+                pm_tag = f"<b>[{_safe_text(t.plan_maestro.codigo_tarea)}]</b> " if t.plan_maestro else ""
+                unidad_parts = []
+                if t.unidad_ref:
+                    unidad_parts.append(_safe_text(t.unidad_ref))
+                if t.cantidad_unidades:
+                    unidad_parts.append(f"({t.cantidad_unidades} u.)")
+                unidad_str = " ".join(unidad_parts) if unidad_parts else "—"
+
+                resp_names = [
+                    f"{u.codigo_tecnico + ' - ' if u.codigo_tecnico else ''}{u.nombre_completo}"
+                    for u in (t.responsables or [])
+                ]
+                resp_str = ", ".join(resp_names) if resp_names else "Sin asignar"
+                if t.apoyo_externo:
+                    resp_str += f"\n[Apoyo: {t.apoyo_externo}]"
+
+                estado_str = getattr(t.estado, "value", str(t.estado))
+                t_rows.append(
+                    [
+                        Paragraph(_fmt_date(t.fecha_programada), styles["td_center"]),
+                        Paragraph(equipo_str, styles["td"]),
+                        Paragraph(f"{pm_tag}{_safe_text(t.actividad)}", styles["td"]),
+                        Paragraph(unidad_str, styles["td_center"]),
+                        Paragraph(_safe_text(t.frecuencia), styles["td_center"]),
+                        Paragraph(str(t.tiempo_estimado_min or 0), styles["td_center"]),
+                        Paragraph(_safe_text(resp_str), styles["td"]),
+                        Paragraph(f"<b>{_safe_text(estado_str)}</b>", styles["td_center"]),
+                    ]
+                )
+
+        col_w = [
+            total_w * 0.09,
+            total_w * 0.19,
+            total_w * 0.27,
+            total_w * 0.10,
+            total_w * 0.08,
+            total_w * 0.05,
+            total_w * 0.13,
+            total_w * 0.09,
+        ]
+        tbl = Table(t_rows, colWidths=col_w, repeatRows=1)
+        ts = [
+            ("BACKGROUND", (0, 0), (-1, 0), header_bg),
+            ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
+        ]
+        if not items:
+            ts.append(("SPAN", (0, 1), (-1, 1)))
+        tbl.setStyle(TableStyle(ts))
+        return tbl
+
+    tareas_si = [
+        t for t in tareas if getattr(t.estado, "value", str(t.estado)) == "COMPLETADA"
     ]
-    rows: list[list[Any]] = [headers]
+    tareas_no = [
+        t for t in tareas if getattr(t.estado, "value", str(t.estado)) != "COMPLETADA"
+    ]
 
-    if not tareas:
-        rows.append(
-            [
-                Paragraph("Sin actividades registradas para esta semana.", styles["td_center"]),
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-            ]
+    story.append(
+        _section_banner(
+            styles,
+            f"1. ACTIVIDADES COMPLETADAS / EJECUTADAS ({len(tareas_si)})",
+            total_w,
         )
-    else:
-        for t in tareas:
-            if t.activo:
-                equipo_str = f"<b>{_safe_text(t.activo.codigo_activo)}</b><br/>{_safe_text(t.activo.nombre)}"
-            else:
-                equipo_str = _safe_text(t.area_equipo_texto)
+    )
+    story.append(Spacer(1, 4))
+    story.append(
+        _build_tareas_table(
+            tareas_si,
+            "No hay actividades completadas en esta semana.",
+            GREEN_OK,
+        )
+    )
+    story.append(Spacer(1, 10))
 
-            pm_tag = f"<b>[{_safe_text(t.plan_maestro.codigo_tarea)}]</b> " if t.plan_maestro else ""
-            unidad_parts = []
-            if t.unidad_ref:
-                unidad_parts.append(_safe_text(t.unidad_ref))
-            if t.cantidad_unidades:
-                unidad_parts.append(f"({t.cantidad_unidades} u.)")
-            unidad_str = " ".join(unidad_parts) if unidad_parts else "—"
+    story.append(
+        _section_banner(
+            styles,
+            f"2. ACTIVIDADES NO COMPLETADAS / PENDIENTES ({len(tareas_no)})",
+            total_w,
+        )
+    )
+    story.append(Spacer(1, 4))
+    story.append(
+        _build_tareas_table(
+            tareas_no,
+            "Todas las actividades planificadas de esta semana fueron completadas.",
+            NAVY,
+        )
+    )
 
-            resp_names = [
-                f"{u.codigo_tecnico + ' - ' if u.codigo_tecnico else ''}{u.nombre_completo}"
-                for u in (t.responsables or [])
+    historial_items = list(getattr(semana, "historial", None) or [])
+    if historial_items:
+        PLANIF_ACCION_LABELS = {
+            "SEMANA_CREADA": "Semana creada",
+            "SEMANA_ACTUALIZADA": "Semana actualizada",
+            "TAREA_PROGRAMADA": "Actividad programada",
+            "TAREA_MANUAL_CREADA": "Actividad manual creada",
+            "TAREA_ACTUALIZADA": "Actividad modificada",
+            "ESTADO_CAMBIADO": "Cambio de estado",
+            "TAREA_MOVIDA_SALIDA": "Reprogramada a otra semana",
+            "TAREA_MOVIDA_ENTRADA": "Recibida de otra semana",
+        }
+        story.append(Spacer(1, 10))
+        story.append(
+            _section_banner(
+                styles,
+                f"3. HISTORIAL DE AUDITORÍA Y REPROGRAMACIONES ({len(historial_items)})",
+                total_w,
+            )
+        )
+        story.append(Spacer(1, 4))
+        h_rows: list[list[Any]] = [
+            [
+                Paragraph("Fecha / Hora", styles["th"]),
+                Paragraph("Usuario", styles["th"]),
+                Paragraph("Acción", styles["th"]),
+                Paragraph("Detalle de Auditoría", styles["th"]),
             ]
-            resp_str = ", ".join(resp_names) if resp_names else "Sin asignar"
-            if t.apoyo_externo:
-                resp_str += f"\n[Apoyo: {t.apoyo_externo}]"
-
-            estado_str = getattr(t.estado, "value", str(t.estado))
-            rows.append(
+        ]
+        for h in historial_items[:30]:
+            u_name = h.usuario.nombre_completo if h.usuario else "Sistema"
+            accion_label = PLANIF_ACCION_LABELS.get(h.accion, h.accion)
+            h_rows.append(
                 [
-                    Paragraph(_fmt_date(t.fecha_programada), styles["td_center"]),
-                    Paragraph(equipo_str, styles["td"]),
-                    Paragraph(f"{pm_tag}{_safe_text(t.actividad)}", styles["td"]),
-                    Paragraph(unidad_str, styles["td_center"]),
-                    Paragraph(_safe_text(t.frecuencia), styles["td_center"]),
-                    Paragraph(str(t.tiempo_estimado_min or 0), styles["td_center"]),
-                    Paragraph(_safe_text(resp_str), styles["td"]),
-                    Paragraph(f"<b>{_safe_text(estado_str)}</b>", styles["td_center"]),
+                    Paragraph(_fmt_dt(h.created_at), styles["td_center"]),
+                    Paragraph(_safe_text(u_name), styles["td"]),
+                    Paragraph(f"<b>{_safe_text(accion_label)}</b>", styles["td_center"]),
+                    Paragraph(_safe_text(h.detalle), styles["td"]),
                 ]
             )
-
-    col_w = [
-        total_w * 0.09,
-        total_w * 0.19,
-        total_w * 0.27,
-        total_w * 0.10,
-        total_w * 0.08,
-        total_w * 0.05,
-        total_w * 0.13,
-        total_w * 0.09,
-    ]
-    tbl = Table(rows, colWidths=col_w, repeatRows=1)
-    ts = [
-        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-        ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
-    ]
-    if not tareas:
-        ts.append(("SPAN", (0, 1), (-1, 1)))
-    tbl.setStyle(TableStyle(ts))
-    story.append(tbl)
+        h_tbl = Table(
+            h_rows,
+            colWidths=[total_w * 0.14, total_w * 0.18, total_w * 0.18, total_w * 0.50],
+            repeatRows=1,
+        )
+        h_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+                    ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
+                ]
+            )
+        )
+        story.append(h_tbl)
 
     doc.build(
         story,
@@ -471,174 +559,184 @@ def _append_ot_story(
     ot: Any,
     evidencias_bytes: dict[int, bytes | None],
 ) -> None:
-    estado_str = getattr(ot.estado, "value", str(ot.estado))
-    tipo_str = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento))
+    """Genera el formato oficial RM-OTC-01 idéntico a formato.pdf."""
+    tipo_str = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento)).upper()
 
+    # 1. Encabezado idéntico a formato.pdf
     story.append(
         _official_header_table(
             styles=styles,
             codigo_formato="RM-OTC-01",
-            titulo="REGISTRO DE ORDEN DE TRABAJO DE MANTENIMIENTO",
-            subtitulo=f"Orden N° {ot.codigo_ot}  |  Estado: {estado_str}",
+            titulo="REGISTRO DE ORDEN DE TRABAJO Y LIBERACIÓN DE EQUIPOS Y ÁREAS",
+            subtitulo=f"Orden de Trabajo N° {ot.codigo_ot}",
             total_width=total_w,
             referencia_extra=f"<b>OT:</b> {_safe_text(ot.codigo_ot)}",
         )
     )
-    story.append(Spacer(1, 8))
 
-    # Sección 1: Datos Generales del Activo e Intervención
-    story.append(_section_banner(styles, "1. DATOS DEL EQUIPO Y EJECUCIÓN", total_w))
+    # 2. Bloque de Datos Generales (idéntico a formato.pdf)
     activo_nombre = ot.activo.nombre if ot.activo else "Intervención de Área / General"
     cod_equipo = ot.codigo_interno_equipo or (ot.activo.codigo_activo if ot.activo else "—")
-    unidad_txt = ot.unidad_ref or "—"
-    if ot.cantidad_unidades:
-        unidad_txt = f"{unidad_txt} ({ot.cantidad_unidades} u.)"
+    resp_nombre = ot.realizado_por.nombre_completo if ot.realizado_por else "—"
+    if ot.realizado_por and getattr(ot.realizado_por, "codigo_tecnico", None):
+        resp_nombre = f"{ot.realizado_por.codigo_tecnico} · {resp_nombre}"
 
-    info_rows = [
-        [
-            Paragraph(f"<b>Equipo / Activo:</b> {_safe_text(activo_nombre)}", styles["td"]),
-            Paragraph(f"<b>Código Equipo:</b> {_safe_text(cod_equipo)}", styles["td"]),
-        ],
-        [
-            Paragraph(f"<b>Área / Zona:</b> {_safe_text(ot.area_zona)}", styles["td"]),
-            Paragraph(f"<b>Unidad / Lote:</b> {_safe_text(unidad_txt)}", styles["td"]),
-        ],
-        [
-            Paragraph(f"<b>Tipo Mantenimiento:</b> {_safe_text(tipo_str)}", styles["td"]),
-            Paragraph(f"<b>Fecha Emisión:</b> {_fmt_date(ot.fecha_emision)}", styles["td"]),
-        ],
-        [
-            Paragraph(f"<b>Inicio Real:</b> {_fmt_dt(ot.fecha_inicio)}", styles["td"]),
-            Paragraph(
-                f"<b>Fin Real:</b> {_fmt_dt(ot.fecha_fin)}   |   "
-                f"<b>Tiempo Invertido:</b> {ot.tiempo_real_min if ot.tiempo_real_min is not None else '—'} min",
-                styles["td"],
-            ),
-        ],
+    f_emision = ot.fecha_emision
+    dia_s = f"{f_emision.day:02d}" if f_emision else "—"
+    mes_s = f"{f_emision.month:02d}" if f_emision else "—"
+    anio_s = f"{f_emision.year}" if f_emision else "—"
+
+    def _chk(target: str) -> str:
+        return "X" if tipo_str == target else " "
+
+    tipo_row = [
+        Paragraph("<b>Tipo de Mantenimiento</b>", styles["td"]),
+        Paragraph(f"<b>Preventivo:</b> [{_chk('PREVENTIVO')}]", styles["td_center"]),
+        Paragraph(f"<b>Correctivo:</b> [{_chk('CORRECTIVO')}]", styles["td_center"]),
+        Paragraph(f"<b>Temporal:</b> [{_chk('TEMPORAL')}]", styles["td_center"]),
+        Paragraph(f"<b>Otro:</b> [{_chk('OTRO')}]", styles["td_center"]),
     ]
-    info_tbl = Table(info_rows, colWidths=[total_w * 0.52, total_w * 0.48])
-    info_tbl.setStyle(
+    tipo_tbl = Table(
+        [tipo_row],
+        colWidths=[total_w * 0.24, total_w * 0.19, total_w * 0.19, total_w * 0.19, total_w * 0.19],
+    )
+    tipo_tbl.setStyle(
         TableStyle(
             [
-                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
-                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, LIGHT_BG]),
-                ("PADDING", (0, 0), (-1, -1), 5),
+                ("GRID", (0, 0), (-1, -1), 0.6, SLATE),
+                ("BACKGROUND", (0, 0), (0, 0), ACCENT_BG),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 4),
             ]
         )
     )
-    story.append(info_tbl)
-    story.append(Spacer(1, 9))
+    story.append(tipo_tbl)
 
-    # Sección 2: Checklist de Actividades
-    story.append(_section_banner(styles, "2. LISTA DE VERIFICACIÓN DE TAREAS (CHECKLIST)", total_w))
-    chk_rows: list[list[Any]] = [
+    gen_rows = [
         [
-            Paragraph("#", styles["th"]),
-            Paragraph("Cód. PM", styles["th"]),
-            Paragraph("Descripción de la Actividad", styles["th"]),
-            Paragraph("Cumple", styles["th"]),
-            Paragraph("Auditoría (Usuario / Fecha)", styles["th"]),
+            Paragraph("<b>Equipo/Maquina</b>", styles["td"]),
+            Paragraph(_safe_text(activo_nombre), styles["td"]),
+            Paragraph("<b>FECHA DE EMISIÓN</b>", styles["td_center"]),
+            "",
+            "",
+        ],
+        [
+            Paragraph("<b>Area/Zona</b>", styles["td"]),
+            Paragraph(_safe_text(ot.area_zona), styles["td"]),
+            Paragraph("<b>DÍA</b>", styles["td_center"]),
+            Paragraph("<b>MES</b>", styles["td_center"]),
+            Paragraph("<b>AÑO</b>", styles["td_center"]),
+        ],
+        [
+            Paragraph("<b>Codigo Interno</b>", styles["td"]),
+            Paragraph(_safe_text(cod_equipo), styles["td"]),
+            Paragraph(dia_s, styles["td_center"]),
+            Paragraph(mes_s, styles["td_center"]),
+            Paragraph(anio_s, styles["td_center"]),
+        ],
+        [
+            Paragraph("<b>Responsable Mantenimiento:</b>", styles["td"]),
+            Paragraph(_safe_text(resp_nombre), styles["td"]),
+            "",
+            "",
+            "",
+        ],
+    ]
+    gen_tbl = Table(
+        gen_rows,
+        colWidths=[total_w * 0.24, total_w * 0.52, total_w * 0.08, total_w * 0.08, total_w * 0.08],
+    )
+    gen_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.6, SLATE),
+                ("BACKGROUND", (0, 0), (0, -1), ACCENT_BG),
+                ("BACKGROUND", (2, 0), (4, 1), ACCENT_BG),
+                ("SPAN", (2, 0), (4, 0)),
+                ("SPAN", (1, 3), (4, 3)),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.append(gen_tbl)
+
+    # 3. CONCILIACION DE PIEZAS Y PARTES (mínimo 7 filas como formato.pdf)
+    story.append(_section_banner(styles, "CONCILIACION DE PIEZAS Y PARTES", total_w))
+    piezas_list = list(getattr(ot, "conciliacion_piezas", None) or [])
+    total_piezas_rows = max(7, len(piezas_list))
+    piezas_rows: list[list[Any]] = [
+        [
+            Paragraph("Item", styles["th"]),
+            Paragraph("Ingreso", styles["th"]),
+            Paragraph("Egreso", styles["th"]),
+            Paragraph("Justificacion", styles["th"]),
         ]
     ]
-    items = list(ot.checklist_items or [])
-    if not items:
-        chk_rows.append(
-            [Paragraph("Sin ítems de checklist asociados.", styles["td_center"]), "", "", "", ""]
+    for i in range(total_piezas_rows):
+        p = piezas_list[i] if i < len(piezas_list) else {}
+        piezas_rows.append(
+            [
+                Paragraph(str(i + 1), styles["td_center"]),
+                Paragraph(_safe_text(p.get("ingreso"), ""), styles["td"]),
+                Paragraph(_safe_text(p.get("egreso"), ""), styles["td"]),
+                Paragraph(_safe_text(p.get("justificacion"), ""), styles["td"]),
+            ]
         )
-    else:
-        for idx, item in enumerate(items, start=1):
-            cod_pm = item.plan_maestro.codigo_tarea if item.plan_maestro else "MANUAL"
-            estado_chk = "SI" if item.completada else "PEND."
-            audit_str = (
-                f"{item.completada_por.nombre_completo} · {_fmt_dt(item.completada_at)}"
-                if item.completada_por
-                else "—"
-            )
-            chk_rows.append(
-                [
-                    Paragraph(str(idx), styles["td_center"]),
-                    Paragraph(_safe_text(cod_pm), styles["td_center"]),
-                    Paragraph(_safe_text(item.descripcion_tarea), styles["td"]),
-                    Paragraph(f"<b>{estado_chk}</b>", styles["td_center"]),
-                    Paragraph(_safe_text(audit_str), styles["td"]),
-                ]
-            )
-
-    chk_tbl = Table(
-        chk_rows,
-        colWidths=[total_w * 0.06, total_w * 0.12, total_w * 0.42, total_w * 0.10, total_w * 0.30],
-        repeatRows=1,
+    piezas_tbl = Table(
+        piezas_rows,
+        colWidths=[total_w * 0.08, total_w * 0.24, total_w * 0.24, total_w * 0.44],
     )
-    chk_style = [
-        ("BACKGROUND", (0, 0), (-1, 0), SLATE),
-        ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("PADDING", (0, 0), (-1, -1), 4),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, LIGHT_BG]),
-    ]
-    if not items:
-        chk_style.append(("SPAN", (0, 1), (-1, 1)))
-    chk_tbl.setStyle(TableStyle(chk_style))
-    story.append(chk_tbl)
-    story.append(Spacer(1, 9))
-
-    # Sección 3: Reporte Técnico y Observaciones
-    story.append(_section_banner(styles, "3. REPORTE DE TRABAJO Y OBSERVACIONES", total_w))
-    obs_rows = [
-        [Paragraph(f"<b>Reporte Técnico Ejecutado:</b><br/>{_safe_text(ot.reporte_trabajo)}", styles["td"])],
-        [Paragraph(f"<b>Observaciones Mantenimiento:</b><br/>{_safe_text(ot.observaciones_mtto)}", styles["td"])],
-        [
-            Paragraph(
-                f"<b>Observaciones Producción / Inocuidad:</b><br/>{_safe_text(ot.observaciones_produccion)}",
-                styles["td"],
-            )
-        ],
-    ]
-    obs_tbl = Table(obs_rows, colWidths=[total_w])
-    obs_tbl.setStyle(
+    piezas_tbl.setStyle(
         TableStyle(
             [
-                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
-                ("PADDING", (0, 0), (-1, -1), 5),
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+                ("GRID", (0, 0), (-1, -1), 0.5, SLATE),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 3.5),
             ]
         )
     )
-    story.append(obs_tbl)
-    story.append(Spacer(1, 9))
+    story.append(piezas_tbl)
 
-    # Sección 4: Evidencias Fotográficas incrustadas desde MinIO
-    story.append(_section_banner(styles, "4. EVIDENCIAS FOTOGRÁFICAS DE CAMPO", total_w))
+    # 4. ACTIVIDADES (Observación | Área | Fotografia)
+    story.append(_section_banner(styles, "ACTIVIDADES", total_w))
     evidencias = list(ot.evidencias or [])
-    if not evidencias:
-        empty_ev = Table(
-            [[Paragraph("No se adjuntaron fotografías en esta Orden de Trabajo.", styles["td_center"])]],
-            colWidths=[total_w],
-        )
-        empty_ev.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY), ("PADDING", (0, 0), (-1, -1), 8)]))
-        story.append(empty_ev)
-    else:
-        chk_obs_map = {
-            (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
-            for item in (ot.checklist_items or [])
-        }
-        grouped_evs: dict[str, list[Any]] = {}
-        for ev in evidencias:
-            key = (ev.area_equipo_detalle or "Evidencia General").strip()
-            grouped_evs.setdefault(key, []).append(ev)
+    items = list(ot.checklist_items or [])
+    chk_obs_map = {
+        (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
+        for item in items
+    }
+    grouped_evs: dict[str, list[Any]] = {}
+    for ev in evidencias:
+        key = (ev.area_equipo_detalle or "Evidencia General").strip()
+        grouped_evs.setdefault(key, []).append(ev)
 
-        ev_rows: list[list[Any]] = [
-            [
-                Paragraph("Fotografías de la Actividad", styles["th"]),
-                Paragraph("Actividad, Observación y Trazabilidad", styles["th"]),
-            ]
+    act_rows: list[list[Any]] = [
+        [
+            Paragraph("Observación", styles["th"]),
+            Paragraph("Área", styles["th"]),
+            Paragraph("Fotografia", styles["th"]),
         ]
-        photo_col_w = total_w * 0.44 - 12
-        for idx, (act_label, group_evs) in enumerate(grouped_evs.items(), start=1):
+    ]
+    photo_col_w = total_w * 0.36 - 10
+    if not grouped_evs and not items:
+        act_rows.append(
+            [
+                Paragraph("Sin actividades registradas.", styles["td_center"]),
+                Paragraph("—", styles["td_center"]),
+                Paragraph("—", styles["td_center"]),
+            ]
+        )
+    else:
+        rendered_keys: set[str] = set()
+        for act_label, group_evs in grouped_evs.items():
+            rendered_keys.add(act_label)
             if len(group_evs) == 1:
                 rl_img = _prepare_rl_image(
                     evidencias_bytes.get(group_evs[0].id),
-                    max_width=min(185.0, photo_col_w),
-                    max_height=125.0,
+                    max_width=min(165.0, photo_col_w),
+                    max_height=110.0,
                 )
                 img_cell: Any = (
                     rl_img
@@ -653,8 +751,8 @@ def _append_ot_story(
                 for ev in group_evs:
                     rl_img = _prepare_rl_image(
                         evidencias_bytes.get(ev.id),
-                        max_width=max(60.0, cell_w - 8),
-                        max_height=90.0,
+                        max_width=max(55.0, cell_w - 6),
+                        max_height=80.0,
                     )
                     curr_row.append(
                         rl_img
@@ -674,7 +772,7 @@ def _append_ot_story(
                         [
                             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
                             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                            ("PADDING", (0, 0), (-1, -1), 3),
+                            ("PADDING", (0, 0), (-1, -1), 2),
                         ]
                     )
                 )
@@ -687,89 +785,221 @@ def _append_ot_story(
                     autores.append(autor)
             ultima_fecha = _fmt_dt(group_evs[-1].created_at)
 
-            desc_lines = [
-                f"<b>Registro #{idx} ({len(group_evs)} foto{'s' if len(group_evs) != 1 else ''})</b>",
-                f"<b>Actividad / Parte:</b> {_safe_text(act_label)}",
-            ]
+            obs_lines = [f"<b>{_safe_text(act_label)}</b>"]
             if act_obs:
-                desc_lines.append(f"<b>Observación de la Actividad:</b> {_safe_text(act_obs)}")
-            desc_lines.append(f"<b>Registrado por:</b> {_safe_text(', '.join(autores))}")
-            desc_lines.append(f"<b>Última carga:</b> {ultima_fecha}")
+                obs_lines.append(_safe_text(act_obs))
+            obs_lines.append(
+                f"<font size='7'>Por: {_safe_text(', '.join(autores))} · {ultima_fecha}</font>"
+            )
+            area_lbl = ot.area_zona or (ot.activo.ubicacion.nombre if ot.activo and ot.activo.ubicacion else activo_nombre)
+            act_rows.append(
+                [
+                    Paragraph("<br/>".join(obs_lines), styles["td"]),
+                    Paragraph(_safe_text(area_lbl), styles["td_center"]),
+                    img_cell,
+                ]
+            )
 
-            ev_rows.append([img_cell, Paragraph("<br/>".join(desc_lines), styles["td"])])
+        for item in items:
+            lbl = (item.descripcion_tarea or "").strip()[:120]
+            if lbl in rendered_keys:
+                continue
+            obs_lines = [f"<b>{_safe_text(item.descripcion_tarea)}</b>"]
+            if item.observacion:
+                obs_lines.append(_safe_text(item.observacion))
+            area_lbl = ot.area_zona or activo_nombre
+            act_rows.append(
+                [
+                    Paragraph("<br/>".join(obs_lines), styles["td"]),
+                    Paragraph(_safe_text(area_lbl), styles["td_center"]),
+                    Paragraph("—", styles["td_center"]),
+                ]
+            )
 
-        ev_tbl = Table(ev_rows, colWidths=[total_w * 0.44, total_w * 0.56], repeatRows=1)
-        ev_tbl.setStyle(
+    act_tbl = Table(act_rows, colWidths=[total_w * 0.44, total_w * 0.20, total_w * 0.36], repeatRows=1)
+    act_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE),
+                ("GRID", (0, 0), (-1, -1), 0.5, SLATE),
+                ("ALIGN", (2, 1), (2, -1), "CENTER"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.append(act_tbl)
+
+    # 5. REPORTE DEL TRABAJO y OBSERVACIONES DE MANTENIMIENTO
+    rep_obs_rows = [
+        [Paragraph(f"<b>REPORTE DEL TRABAJO</b><br/>{_safe_text(ot.reporte_trabajo)}", styles["td"])],
+        [Paragraph(f"<b>OBSERVACIONES DE MANTENIMIENTO</b><br/>{_safe_text(ot.observaciones_mtto)}", styles["td"])],
+    ]
+    if ot.observaciones_produccion:
+        rep_obs_rows.append(
+            [Paragraph(f"<b>OBSERVACIONES DE CALIDAD / INOCUIDAD</b><br/>{_safe_text(ot.observaciones_produccion)}", styles["td"])]
+        )
+    rep_obs_tbl = Table(rep_obs_rows, colWidths=[total_w])
+    rep_obs_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.6, SLATE),
+                ("PADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(rep_obs_tbl)
+    story.append(Spacer(1, 5))
+
+    # 6. INSTRUCCIONES DE SEGURIDAD (4 ítems idénticos a formato.pdf)
+    def _checklist_box(title: str, criteria: list[str]) -> Table:
+        rows_c: list[list[Any]] = [
+            [Paragraph(f"<b>{_safe_text(title)}</b>", styles["td"]), "", "", "", "", ""]
+        ]
+        for c in criteria:
+            rows_c.append(
+                [
+                    Paragraph(_safe_text(c), styles["td"]),
+                    Paragraph("SI", styles["td_center"]),
+                    Paragraph(" ", styles["td_center"]),
+                    Paragraph("NO", styles["td_center"]),
+                    Paragraph(" ", styles["td_center"]),
+                    Paragraph("OBS", styles["td"]),
+                ]
+            )
+        t_box = Table(
+            rows_c,
+            colWidths=[total_w * 0.48, total_w * 0.04, total_w * 0.05, total_w * 0.04, total_w * 0.05, total_w * 0.34],
+        )
+        t_box.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), SLATE),
-                    ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
-                    ("ALIGN", (0, 1), (0, -1), "CENTER"),
+                    ("BOX", (0, 0), (-1, -1), 0.7, SLATE),
+                    ("SPAN", (0, 0), (-1, 0)),
+                    ("BACKGROUND", (0, 0), (-1, 0), ACCENT_BG),
+                    ("GRID", (2, 1), (2, -1), 0.6, SLATE),
+                    ("GRID", (4, 1), (4, -1), 0.6, SLATE),
+                    ("LINEBELOW", (5, 1), (5, -1), 0.5, BORDER_GRAY),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("PADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
                 ]
             )
         )
-        story.append(ev_tbl)
+        return t_box
 
-    story.append(Spacer(1, 10))
+    story.append(
+        _checklist_box(
+            "INSTRUCCIONES DE SEGURIDAD",
+            [
+                "MAQUINA DESENERGIZADA",
+                "MATERIAL O PRODUCTO CERCANO DEBE SER AISLADO",
+                "TODOS LOS EPP Y AST, PARA EL TRABAJO SOLICITADO",
+                "AREA CERCADA CON CONOS Y CINTAS DE PELIGRO",
+            ],
+        )
+    )
+    story.append(Spacer(1, 5))
 
-    # Sección 5: Firmas Digitales (Técnico, Jefe Mantenimiento, Verificador Inocuidad)
-    story.append(_section_banner(styles, "5. CONFORMIDAD Y FIRMAS DIGITALES DE LIBERACIÓN", total_w))
+    # 7. CRITERIOS DE VERIFICACIÓN DE LIMPIEZA Y SANITIZACIÓN (7 ítems idénticos a formato.pdf)
+    story.append(
+        _checklist_box(
+            "CRITERIOS DE VERIFICACIÓN DE LIMPIEZA Y SANITIZACIÓN",
+            [
+                "ÁREA LIMPIA Y ORDENADA",
+                "LIBRE DE HERRAMIENTAS Y MATERIALES",
+                "AUSENCIA DE MATERIAL METÁLICO/PLÁSTICO",
+                "EQUIPO CORRECTAMENTO ARMADO/INSTALADO",
+                "GUARDAS/PROTECCIONES ASEGURADAS",
+                "ÁREA/EQUIPO APTO PARA SU USO",
+                "LIMPIEZA REALIZADA",
+            ],
+        )
+    )
+    story.append(Spacer(1, 5))
 
+    # 8. LIBERA LIMPIEZA PRODUCCIÓN / VERIFICA LIMPIEZA CALIDAD
+    verif_nombre = ot.verificado_por.nombre_completo if ot.verificado_por else "________________________"
+    verif_fecha = _fmt_dt(ot.verificado_at) if ot.verificado_at else "________________"
+    aprob_nombre = ot.aprobado_por.nombre_completo if ot.aprobado_por else "________________________"
+    aprob_fecha = _fmt_dt(ot.aprobado_at) if ot.aprobado_at else "________________"
+
+    lib_rows = [
+        [
+            Paragraph("<b>LIBERA LIMPIEZA PRODUCCIÓN</b>", styles["td"]),
+            Paragraph(_safe_text(aprob_nombre), styles["td"]),
+            Paragraph("<b>FECHA LIBERACIÓN</b>", styles["td"]),
+            Paragraph(_safe_text(aprob_fecha), styles["td"]),
+        ],
+        [
+            Paragraph("<b>VERIFICA LIMPIEZA CALIDAD</b>", styles["td"]),
+            Paragraph(_safe_text(verif_nombre), styles["td"]),
+            Paragraph("<b>FECHA VERIFICACIÓN:</b>", styles["td"]),
+            Paragraph(_safe_text(verif_fecha), styles["td"]),
+        ],
+    ]
+    lib_tbl = Table(lib_rows, colWidths=[total_w * 0.28, total_w * 0.26, total_w * 0.22, total_w * 0.24])
+    lib_tbl.setStyle(
+        TableStyle(
+            [
+                ("LINEBELOW", (1, 0), (1, 1), 0.6, SLATE),
+                ("LINEBELOW", (3, 0), (3, 1), 0.6, SLATE),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    story.append(lib_tbl)
+    story.append(Spacer(1, 6))
+
+    # 9. Firmas Digitales (REALIZA | APROBACIÓN | VERIFICACIÓN)
     def _sig_cell(
         titulo_rol: str,
+        subtitulo_cargo: str,
         user_obj: Any,
         dt_firma: datetime | None,
-        sello_ok: str,
         firma_data_url: str | None = None,
     ) -> list[Any]:
-        sig_img = _prepare_rl_image(_decode_data_url(firma_data_url), max_width=120.0, max_height=44.0)
-        if user_obj is not None:
-            cod = f" ({user_obj.codigo_tecnico})" if getattr(user_obj, "codigo_tecnico", None) else ""
-            html = (
-                f"<font color='#15803D'><b>[{_safe_text(sello_ok)}]</b></font><br/>"
-                f"<b>{_safe_text(user_obj.nombre_completo)}{_safe_text(cod, '')}</b><br/>"
-                f"{_safe_text(titulo_rol)}<br/>"
-                f"<font size='7'>Fecha: {_fmt_dt(dt_firma)}</font>"
-            )
-        else:
-            html = (
-                f"<font color='#B45309'><b>[PENDIENTE DE FIRMA]</b></font><br/><br/>"
-                f"—<br/>{_safe_text(titulo_rol)}"
-            )
+        sig_img = _prepare_rl_image(_decode_data_url(firma_data_url), max_width=115.0, max_height=40.0)
+        nombre_line = (
+            f"<b>{_safe_text(user_obj.nombre_completo)}</b><br/>"
+            f"<font size='7'>Fecha: {_fmt_dt(dt_firma)}</font><br/>"
+            if user_obj is not None
+            else "<br/>"
+        )
+        html = (
+            f"{nombre_line}"
+            f"<b>{_safe_text(titulo_rol)}</b><br/>"
+            f"<font size='7.5'>{_safe_text(subtitulo_cargo)}</font>"
+        )
         if sig_img is not None:
             sig_img.hAlign = "CENTER"
-            return [sig_img, Spacer(1, 3), Paragraph(html, styles["sig_body"])]
-        return [Paragraph(html, styles["sig_body"])]
+            return [sig_img, Spacer(1, 2), Paragraph(html, styles["sig_body"])]
+        return [Spacer(1, 26), Paragraph(html, styles["sig_body"])]
 
     sig_table = Table(
         [
             [
-                Paragraph("REALIZADO POR", styles["sig_title"]),
-                Paragraph("APROBADO POR", styles["sig_title"]),
-                Paragraph("VERIFICADO POR", styles["sig_title"]),
-            ],
-            [
                 _sig_cell(
-                    "Técnico de Mantenimiento",
+                    "REALIZA",
+                    "Analista de mantenimiento",
                     ot.realizado_por,
                     ot.fecha_fin,
-                    "FIRMADO DIGITALMENTE",
                     getattr(ot, "firma_realizado_img", None),
                 ),
                 _sig_cell(
-                    "Jefe de Mantenimiento",
+                    "APROBACIÓN",
+                    "Responsable de área",
                     ot.aprobado_por,
                     ot.aprobado_at,
-                    "APROBADO DIGITALMENTE",
                     getattr(ot, "firma_aprobado_img", None),
                 ),
                 _sig_cell(
-                    "Inocuidad / Calidad",
+                    "VERIFICACIÓN",
+                    "Aseguramiento de la calidad e inocuidad",
                     ot.verificado_por,
                     ot.verificado_at,
-                    "LIBERADO INOCUIDAD",
                     getattr(ot, "firma_verificado_img", None),
                 ),
             ],
@@ -779,13 +1009,10 @@ def _append_ot_story(
     sig_table.setStyle(
         TableStyle(
             [
-                ("GRID", (0, 0), (-1, -1), 0.7, NAVY),
-                ("BACKGROUND", (0, 0), (-1, 0), ACCENT_BG),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, 0), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
-                ("TOPPADDING", (0, 1), (-1, 1), 10),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.7, SLATE),
+                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                ("PADDING", (0, 0), (-1, -1), 5),
             ]
         )
     )

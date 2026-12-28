@@ -299,6 +299,7 @@ class OrdenTrabajoDetalleResponse(BaseModel):
     firma_realizado_img: str | None = None
     firma_aprobado_img: str | None = None
     firma_verificado_img: str | None = None
+    conciliacion_piezas: list[dict[str, str]] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     activo: ActivoResumenResponse | None = None
