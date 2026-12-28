@@ -240,204 +240,372 @@ def _populate_ot_sheet(
     ot: Any,
     evidencias_bytes: dict[int, bytes | None],
 ) -> None:
-    estado_val = getattr(ot.estado, "value", str(ot.estado))
-    tipo_val = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento))
+    """Genera la hoja Excel de OT idéntica al formato oficial RM-OTC-01 (formato.pdf)."""
+    tipo_str = getattr(ot.tipo_mantenimiento, "value", str(ot.tipo_mantenimiento)).upper()
 
     _apply_official_banner(
         ws=ws,
         total_cols=6,
         codigo_formato="RM-OTC-01",
-        titulo="REGISTRO DE ORDEN DE TRABAJO DE MANTENIMIENTO",
-        subtitulo=f"Orden N° {ot.codigo_ot}  |  Estado: {estado_val}",
+        titulo="REGISTRO DE ORDEN DE TRABAJO Y LIBERACIÓN DE EQUIPOS Y ÁREAS",
+        subtitulo=f"Orden de Trabajo N° {ot.codigo_ot}",
     )
 
-    activo_nombre = ot.activo.nombre if ot.activo else "Intervención General"
-    cod_equipo = ot.codigo_interno_equipo or (ot.activo.codigo_activo if ot.activo else "—")
-    unidad_txt = ot.unidad_ref or "—"
-    if ot.cantidad_unidades:
-        unidad_txt = f"{unidad_txt} ({ot.cantidad_unidades} u.)"
+    def _chk(target: str) -> str:
+        return "X" if tipo_str == target else " "
 
-    meta_pairs = [
-        ("Equipo / Activo:", activo_nombre, "Código Equipo:", cod_equipo, "Tipo Mtto:", tipo_val),
-        ("Área / Zona:", ot.area_zona or "—", "Unidad / Lote:", unidad_txt, "Emisión:", _fmt_date(ot.fecha_emision)),
-        (
-            "Inicio Real:",
-            _fmt_dt(ot.fecha_inicio),
-            "Fin Real:",
-            _fmt_dt(ot.fecha_fin),
-            "Tiempo Real (min):",
-            ot.tiempo_real_min if ot.tiempo_real_min is not None else "—",
-        ),
-    ]
-    r_idx = 4
-    for row_tuple in meta_pairs:
-        ws.row_dimensions[r_idx].height = 22
-        for c_idx, val in enumerate(row_tuple, start=1):
-            cell = ws.cell(row=r_idx, column=c_idx, value=val)
-            cell.border = GRID_BORDER
-            if c_idx % 2 == 1:
-                cell.font = FONT_BOLD
-                cell.fill = FILL_ZEBRA
-                cell.alignment = ALIGN_LEFT
-            else:
-                cell.font = FONT_NORMAL
-                cell.alignment = ALIGN_LEFT
-        r_idx += 1
+    def _style_range(row: int, c_start: int, c_end: int, border=GRID_BORDER, fill=None, font=None, alignment=None) -> None:
+        for cc in range(c_start, c_end + 1):
+            cell = ws.cell(row=row, column=cc)
+            if border is not None:
+                cell.border = border
+            if fill is not None:
+                cell.fill = fill
+            if font is not None:
+                cell.font = font
+            if alignment is not None:
+                cell.alignment = alignment
 
-    # Checklist
-    r_idx += 1
-    ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
-    sec_chk = ws.cell(row=r_idx, column=1, value="CHECKLIST DE ACTIVIDADES EJECUTADAS")
-    sec_chk.font = FONT_WHITE_BOLD
-    sec_chk.fill = FILL_NAVY
-    sec_chk.alignment = ALIGN_LEFT
+    def _section_banner(row: int, title: str) -> None:
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
+        c = ws.cell(row=row, column=1, value=title)
+        c.font = FONT_WHITE_BOLD
+        c.fill = FILL_NAVY
+        c.alignment = ALIGN_CENTER
+        _style_range(row, 1, 6, border=GRID_BORDER, fill=FILL_NAVY)
+        ws.row_dimensions[row].height = 20
+
+    # 1. Tipo de Mantenimiento (5 bloques en 6 columnas)
+    r_idx = 3
     ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Tipo de Mantenimiento")
+    _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+
+    ws.cell(row=r_idx, column=2, value=f"Preventivo: [{_chk('PREVENTIVO')}]")
+    _style_range(r_idx, 2, 2, font=FONT_BOLD, alignment=ALIGN_CENTER)
+
+    ws.cell(row=r_idx, column=3, value=f"Correctivo: [{_chk('CORRECTIVO')}]")
+    _style_range(r_idx, 3, 3, font=FONT_BOLD, alignment=ALIGN_CENTER)
+
+    ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=5)
+    ws.cell(row=r_idx, column=4, value=f"Temporal: [{_chk('TEMPORAL')}]")
+    _style_range(r_idx, 4, 5, font=FONT_BOLD, alignment=ALIGN_CENTER)
+
+    ws.cell(row=r_idx, column=6, value=f"Otro: [{_chk('OTRO')}]")
+    _style_range(r_idx, 6, 6, font=FONT_BOLD, alignment=ALIGN_CENTER)
     r_idx += 1
 
-    chk_headers = ["#", "Código PM", "Descripción de Actividad", "Cumple", "Observación", "Auditado Por / Fecha"]
-    ws.row_dimensions[r_idx].height = 24
-    for c_idx, h in enumerate(chk_headers, start=1):
-        cell = ws.cell(row=r_idx, column=c_idx, value=h)
-        cell.font = FONT_WHITE_BOLD
-        cell.fill = FILL_SLATE
-        cell.alignment = ALIGN_CENTER
-        cell.border = GRID_BORDER
+    # 2. Datos Generales (idéntico a formato.pdf)
+    activo_nombre = ot.activo.nombre if ot.activo else "Intervención de Área / General"
+    cod_equipo = ot.codigo_interno_equipo or (ot.activo.codigo_activo if ot.activo else "—")
+    resp_nombre = ot.realizado_por.nombre_completo if ot.realizado_por else "—"
+    if ot.realizado_por and getattr(ot.realizado_por, "codigo_tecnico", None):
+        resp_nombre = f"{ot.realizado_por.codigo_tecnico} · {resp_nombre}"
+
+    f_emision = ot.fecha_emision
+    dia_s = f"{f_emision.day:02d}" if f_emision else "—"
+    mes_s = f"{f_emision.month:02d}" if f_emision else "—"
+    anio_s = f"{f_emision.year}" if f_emision else "—"
+
+    # Fila Equipo/Maquina + FECHA DE EMISIÓN
+    ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Equipo/Maquina")
+    _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+    ws.cell(row=r_idx, column=2, value=activo_nombre)
+    _style_range(r_idx, 2, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+    ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=4, value="FECHA DE EMISIÓN")
+    _style_range(r_idx, 4, 6, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_CENTER)
     r_idx += 1
 
-    for idx, item in enumerate(ot.checklist_items or [], start=1):
-        ws.row_dimensions[r_idx].height = 25
-        cod_pm = item.plan_maestro.codigo_tarea if item.plan_maestro else "MANUAL"
-        audit = (
-            f"{item.completada_por.nombre_completo} ({_fmt_dt(item.completada_at)})"
-            if item.completada_por
-            else "—"
-        )
-        vals = [
-            idx,
-            cod_pm,
-            item.descripcion_tarea,
-            "SÍ" if item.completada else "PENDIENTE",
-            item.observacion or "—",
-            audit,
-        ]
-        for c_idx, val in enumerate(vals, start=1):
-            cell = ws.cell(row=r_idx, column=c_idx, value=val)
-            cell.border = GRID_BORDER
-            cell.font = FONT_BOLD if c_idx == 4 else FONT_NORMAL
-            cell.alignment = ALIGN_CENTER if c_idx in (1, 2, 4) else ALIGN_LEFT
-            if c_idx == 4:
-                cell.fill = FILL_OK if item.completada else FILL_PEND
-        r_idx += 1
-
-    # Reporte y Observaciones
+    # Fila Area/Zona + DÍA | MES | AÑO
+    ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Area/Zona")
+    _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+    ws.cell(row=r_idx, column=2, value=ot.area_zona or "—")
+    _style_range(r_idx, 2, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+    for offset, lbl in enumerate(["DÍA", "MES", "AÑO"], start=4):
+        ws.cell(row=r_idx, column=offset, value=lbl)
+        _style_range(r_idx, offset, offset, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_CENTER)
     r_idx += 1
-    for label, content in [
-        ("Reporte Técnico de Trabajo:", ot.reporte_trabajo or "—"),
-        ("Observaciones Mantenimiento:", ot.observaciones_mtto or "—"),
-        ("Observaciones Producción / Inocuidad:", ot.observaciones_produccion or "—"),
-    ]:
-        ws.row_dimensions[r_idx].height = 30
-        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
-        ws.merge_cells(start_row=r_idx, start_column=3, end_row=r_idx, end_column=6)
-        lbl_c = ws.cell(row=r_idx, column=1, value=label)
-        lbl_c.font = FONT_BOLD
-        lbl_c.fill = FILL_ZEBRA
-        lbl_c.alignment = ALIGN_LEFT
-        val_c = ws.cell(row=r_idx, column=3, value=content)
-        val_c.font = FONT_NORMAL
-        val_c.alignment = ALIGN_LEFT
-        for col in range(1, 7):
-            ws.cell(row=r_idx, column=col).border = GRID_BORDER
+
+    # Fila Codigo Interno + valores fecha
+    ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Codigo Interno")
+    _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+    ws.cell(row=r_idx, column=2, value=cod_equipo)
+    _style_range(r_idx, 2, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+    for offset, val in enumerate([dia_s, mes_s, anio_s], start=4):
+        ws.cell(row=r_idx, column=offset, value=val)
+        _style_range(r_idx, offset, offset, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+    r_idx += 1
+
+    # Fila Responsable Mantenimiento
+    ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Responsable Mantenimiento:")
+    _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+    ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=2, value=resp_nombre)
+    _style_range(r_idx, 2, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+    r_idx += 1
+
+    # 3. CONCILIACION DE PIEZAS Y PARTES (mínimo 7 filas como formato.pdf)
+    _section_banner(r_idx, "CONCILIACION DE PIEZAS Y PARTES")
+    r_idx += 1
+
+    ws.row_dimensions[r_idx].height = 22
+    ws.cell(row=r_idx, column=1, value="Item")
+    ws.cell(row=r_idx, column=2, value="Ingreso")
+    ws.cell(row=r_idx, column=3, value="Egreso")
+    ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=4, value="Justificacion")
+    _style_range(r_idx, 1, 6, fill=FILL_SLATE, font=FONT_WHITE_BOLD, alignment=ALIGN_CENTER)
+    r_idx += 1
+
+    piezas_list = list(getattr(ot, "conciliacion_piezas", None) or [])
+    total_piezas_rows = max(7, len(piezas_list))
+    for i in range(total_piezas_rows):
+        p = piezas_list[i] if i < len(piezas_list) else {}
+        ws.row_dimensions[r_idx].height = 20
+        ws.cell(row=r_idx, column=1, value=i + 1)
+        _style_range(r_idx, 1, 1, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        ws.cell(row=r_idx, column=2, value=str(p.get("ingreso") or ""))
+        _style_range(r_idx, 2, 2, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+        ws.cell(row=r_idx, column=3, value=str(p.get("egreso") or ""))
+        _style_range(r_idx, 3, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+        ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=4, value=str(p.get("justificacion") or ""))
+        _style_range(r_idx, 4, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
         r_idx += 1
 
-    # Evidencias Fotográficas agrupadas por actividad (una fila por actividad)
-    if ot.evidencias:
-        r_idx += 1
-        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
-        sec_ev = ws.cell(row=r_idx, column=1, value="EVIDENCIAS FOTOGRÁFICAS POR ACTIVIDAD")
-        sec_ev.font = FONT_WHITE_BOLD
-        sec_ev.fill = FILL_NAVY
-        ws.row_dimensions[r_idx].height = 22
-        r_idx += 1
+    # 4. ACTIVIDADES (Observación | Área | Fotografia)
+    _section_banner(r_idx, "ACTIVIDADES")
+    r_idx += 1
 
-        chk_obs_map = {
-            (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
-            for item in (ot.checklist_items or [])
-        }
-        grouped_evs: dict[str, list[Any]] = {}
-        for ev in ot.evidencias:
-            key = (ev.area_equipo_detalle or "Evidencia General").strip()
-            grouped_evs.setdefault(key, []).append(ev)
+    ws.row_dimensions[r_idx].height = 22
+    ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+    ws.cell(row=r_idx, column=1, value="Observación")
+    ws.cell(row=r_idx, column=4, value="Área")
+    ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=5, value="Fotografia")
+    _style_range(r_idx, 1, 6, fill=FILL_SLATE, font=FONT_WHITE_BOLD, alignment=ALIGN_CENTER)
+    r_idx += 1
 
-        for idx, (act_label, group_evs) in enumerate(grouped_evs.items(), start=1):
-            ws.row_dimensions[r_idx].height = 110
-            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
-            ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+    evidencias = list(ot.evidencias or [])
+    items = list(ot.checklist_items or [])
+    chk_obs_map = {
+        (item.descripcion_tarea or "").strip()[:120]: (item.observacion or "").strip()
+        for item in items
+    }
+    grouped_evs: dict[str, list[Any]] = {}
+    for ev in evidencias:
+        key = (ev.area_equipo_detalle or "Evidencia General").strip()
+        grouped_evs.setdefault(key, []).append(ev)
+
+    area_lbl = ot.area_zona or (ot.activo.ubicacion.nombre if ot.activo and ot.activo.ubicacion else activo_nombre)
+
+    if not grouped_evs and not items:
+        ws.row_dimensions[r_idx].height = 24
+        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+        ws.cell(row=r_idx, column=1, value="Sin actividades registradas.")
+        ws.cell(row=r_idx, column=4, value="—")
+        ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=5, value="—")
+        _style_range(r_idx, 1, 6, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        r_idx += 1
+    else:
+        rendered_keys: set[str] = set()
+        for act_label, group_evs in grouped_evs.items():
+            rendered_keys.add(act_label)
             act_obs = chk_obs_map.get(act_label, "")
             autores = []
             for ev in group_evs:
                 autor = ev.subido_por.nombre_completo if ev.subido_por else f"Usuario #{ev.subido_por_id}"
                 if autor not in autores:
                     autores.append(autor)
-            detail_lines = [
-                f"Registro #{idx} ({len(group_evs)} foto{'s' if len(group_evs) != 1 else ''})",
-                f"Actividad / Parte: {act_label}",
-            ]
+            ultima_fecha = _fmt_dt(group_evs[-1].created_at)
+
+            obs_lines = [act_label]
             if act_obs:
-                detail_lines.append(f"Observación de la Actividad: {act_obs}")
-            detail_lines.append(f"Subido por: {', '.join(autores)} ({_fmt_dt(group_evs[-1].created_at)})")
+                obs_lines.append(act_obs)
+            obs_lines.append(f"Por: {', '.join(autores)} · {ultima_fecha}")
 
-            c_txt = ws.cell(row=r_idx, column=4, value="\n".join(detail_lines))
-            c_txt.font = FONT_NORMAL
-            c_txt.alignment = ALIGN_LEFT
-            for col in range(1, 7):
-                ws.cell(row=r_idx, column=col).border = GRID_BORDER
+            ws.row_dimensions[r_idx].height = 105
+            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+            ws.cell(row=r_idx, column=1, value="\n".join(obs_lines))
+            _style_range(r_idx, 1, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
 
-            for photo_idx, ev in enumerate(group_evs[:3]):
-                col_anchor = get_column_letter(photo_idx + 1)
-                xl_img = _prepare_xl_image(evidencias_bytes.get(ev.id), max_w=135, max_h=105)
+            ws.cell(row=r_idx, column=4, value=area_lbl)
+            _style_range(r_idx, 4, 4, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+
+            ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+            _style_range(r_idx, 5, 6, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+
+            imgs_added = 0
+            for photo_idx, ev in enumerate(group_evs[:2]):
+                col_let = get_column_letter(5 + photo_idx)
+                xl_img = _prepare_xl_image(evidencias_bytes.get(ev.id), max_w=125, max_h=95)
                 if xl_img is not None:
-                    ws.add_image(xl_img, f"{col_anchor}{r_idx}")
+                    ws.add_image(xl_img, f"{col_let}{r_idx}")
+                    imgs_added += 1
+            if imgs_added == 0:
+                ws.cell(row=r_idx, column=5, value="[Imagen no disponible]")
             r_idx += 1
 
-    # Firmas Digitales
-    r_idx += 1
-    ws.row_dimensions[r_idx].height = 22
-    sig_blocks = [
-        (1, 2, "A", "REALIZADO POR (Técnico)", ot.realizado_por, ot.fecha_fin, getattr(ot, "firma_realizado_img", None)),
-        (3, 4, "C", "APROBADO POR (Jefe Mtto)", ot.aprobado_por, ot.aprobado_at, getattr(ot, "firma_aprobado_img", None)),
-        (5, 6, "E", "VERIFICADO POR (Inocuidad)", ot.verificado_por, ot.verificado_at, getattr(ot, "firma_verificado_img", None)),
+        for item in items:
+            lbl = (item.descripcion_tarea or "").strip()[:120]
+            if lbl in rendered_keys:
+                continue
+            obs_lines = [item.descripcion_tarea or ""]
+            if item.observacion:
+                obs_lines.append(item.observacion)
+            ws.row_dimensions[r_idx].height = 36
+            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+            ws.cell(row=r_idx, column=1, value="\n".join(obs_lines))
+            _style_range(r_idx, 1, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+            ws.cell(row=r_idx, column=4, value=area_lbl)
+            _style_range(r_idx, 4, 4, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+            ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+            ws.cell(row=r_idx, column=5, value="—")
+            _style_range(r_idx, 5, 6, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+            r_idx += 1
+
+    # 5. REPORTE DEL TRABAJO y OBSERVACIONES DE MANTENIMIENTO
+    rep_blocks = [
+        ("REPORTE DEL TRABAJO", ot.reporte_trabajo or "—"),
+        ("OBSERVACIONES DE MANTENIMIENTO", ot.observaciones_mtto or "—"),
     ]
-    for c_start, c_end, col_let, title, user_obj, dt_val, sig_data in sig_blocks:
+    if ot.observaciones_produccion:
+        rep_blocks.append(("OBSERVACIONES DE CALIDAD / INOCUIDAD", ot.observaciones_produccion))
+
+    for title_b, body_b in rep_blocks:
+        ws.row_dimensions[r_idx].height = 36
+        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=1, value=f"{title_b}\n{body_b}")
+        _style_range(r_idx, 1, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+        r_idx += 1
+
+    # 6 y 7. Checklists de Seguridad y Limpieza/Sanitización (idénticos a formato.pdf)
+    def _write_checklist_box(title: str, criteria: list[str]) -> None:
+        nonlocal r_idx
+        r_idx += 1
+        ws.row_dimensions[r_idx].height = 20
+        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=1, value=title)
+        _style_range(r_idx, 1, 6, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+        r_idx += 1
+
+        for crit in criteria:
+            ws.row_dimensions[r_idx].height = 19
+            ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
+            ws.cell(row=r_idx, column=1, value=crit)
+            _style_range(r_idx, 1, 2, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+
+            ws.cell(row=r_idx, column=3, value="SI  [   ]")
+            _style_range(r_idx, 3, 3, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+
+            ws.cell(row=r_idx, column=4, value="NO  [   ]")
+            _style_range(r_idx, 4, 4, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+
+            ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+            ws.cell(row=r_idx, column=5, value="OBS: ________________________")
+            _style_range(r_idx, 5, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+            r_idx += 1
+
+    _write_checklist_box(
+        "INSTRUCCIONES DE SEGURIDAD",
+        [
+            "MAQUINA DESENERGIZADA",
+            "MATERIAL O PRODUCTO CERCANO DEBE SER AISLADO",
+            "TODOS LOS EPP Y AST, PARA EL TRABAJO SOLICITADO",
+            "AREA CERCADA CON CONOS Y CINTAS DE PELIGRO",
+        ],
+    )
+
+    _write_checklist_box(
+        "CRITERIOS DE VERIFICACIÓN DE LIMPIEZA Y SANITIZACIÓN",
+        [
+            "ÁREA LIMPIA Y ORDENADA",
+            "LIBRE DE HERRAMIENTAS Y MATERIALES",
+            "AUSENCIA DE MATERIAL METÁLICO/PLÁSTICO",
+            "EQUIPO CORRECTAMENTO ARMADO/INSTALADO",
+            "GUARDAS/PROTECCIONES ASEGURADAS",
+            "ÁREA/EQUIPO APTO PARA SU USO",
+            "LIMPIEZA REALIZADA",
+        ],
+    )
+
+    # 8. LIBERA LIMPIEZA PRODUCCIÓN / VERIFICA LIMPIEZA CALIDAD
+    r_idx += 1
+    verif_nombre = ot.verificado_por.nombre_completo if ot.verificado_por else "________________________"
+    verif_fecha = _fmt_dt(ot.verificado_at) if ot.verificado_at else "________________"
+    aprob_nombre = ot.aprobado_por.nombre_completo if ot.aprobado_por else "________________________"
+    aprob_fecha = _fmt_dt(ot.aprobado_at) if ot.aprobado_at else "________________"
+
+    for lbl_izq, val_izq, lbl_der, val_der in [
+        ("LIBERA LIMPIEZA PRODUCCIÓN", aprob_nombre, "FECHA LIBERACIÓN", aprob_fecha),
+        ("VERIFICA LIMPIEZA CALIDAD", verif_nombre, "FECHA VERIFICACIÓN:", verif_fecha),
+    ]:
+        ws.row_dimensions[r_idx].height = 20
+        ws.cell(row=r_idx, column=1, value=lbl_izq)
+        _style_range(r_idx, 1, 1, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+        ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+        ws.cell(row=r_idx, column=2, value=val_izq)
+        _style_range(r_idx, 2, 3, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+        ws.cell(row=r_idx, column=4, value=lbl_der)
+        _style_range(r_idx, 4, 4, fill=FILL_SUB, font=FONT_BOLD, alignment=ALIGN_LEFT)
+        ws.merge_cells(start_row=r_idx, start_column=5, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=5, value=val_der)
+        _style_range(r_idx, 5, 6, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        r_idx += 1
+
+    # 9. Firmas Digitales (REALIZA | APROBACIÓN | VERIFICACIÓN)
+    r_idx += 1
+    sig_blocks = [
+        (1, 2, "A", "REALIZA", "Analista de mantenimiento", ot.realizado_por, ot.fecha_fin, getattr(ot, "firma_realizado_img", None)),
+        (3, 4, "C", "APROBACIÓN", "Responsable de área", ot.aprobado_por, ot.aprobado_at, getattr(ot, "firma_aprobado_img", None)),
+        (5, 6, "E", "VERIFICACIÓN", "Aseguramiento de la calidad e inocuidad", ot.verificado_por, ot.verificado_at, getattr(ot, "firma_verificado_img", None)),
+    ]
+    ws.row_dimensions[r_idx].height = 52
+    ws.row_dimensions[r_idx + 1].height = 38
+    for c_start, c_end, col_let, titulo_rol, subtitulo_cargo, user_obj, dt_val, sig_data in sig_blocks:
         ws.merge_cells(start_row=r_idx, start_column=c_start, end_row=r_idx, end_column=c_end)
-        h_cell = ws.cell(row=r_idx, column=c_start, value=title)
-        h_cell.font = FONT_BOLD
-        h_cell.fill = FILL_SUB
-        h_cell.alignment = ALIGN_CENTER
+        _style_range(r_idx, c_start, c_end, fill=FILL_WHITE, alignment=ALIGN_CENTER)
+        sig_xl = _prepare_xl_image(_decode_data_url(sig_data), max_w=135, max_h=44)
+        if sig_xl is not None:
+            ws.add_image(sig_xl, f"{col_let}{r_idx}")
 
         ws.merge_cells(start_row=r_idx + 1, start_column=c_start, end_row=r_idx + 1, end_column=c_end)
-        body_txt = (
-            f"FIRMADO: {user_obj.nombre_completo}\nFecha: {_fmt_dt(dt_val)}"
-            if user_obj
-            else "PENDIENTE DE FIRMA"
+        nombre_line = (
+            f"{user_obj.nombre_completo} (Fecha: {_fmt_dt(dt_val)})\n"
+            if user_obj is not None
+            else ""
         )
-        b_cell = ws.cell(row=r_idx + 1, column=c_start, value=body_txt)
-        b_cell.font = FONT_BOLD if user_obj else FONT_NORMAL
-        b_cell.fill = FILL_OK if user_obj else FILL_PEND
-        b_cell.alignment = ALIGN_CENTER
+        ws.cell(
+            row=r_idx + 1,
+            column=c_start,
+            value=f"{nombre_line}{titulo_rol}\n{subtitulo_cargo}",
+        )
+        _style_range(
+            r_idx + 1,
+            c_start,
+            c_end,
+            fill=FILL_OK if user_obj is not None else FILL_WHITE,
+            font=FONT_BOLD if user_obj is not None else FONT_NORMAL,
+            alignment=ALIGN_CENTER,
+        )
 
-        sig_xl = _prepare_xl_image(_decode_data_url(sig_data), max_w=130, max_h=45)
-        if sig_xl is not None:
-            ws.add_image(sig_xl, f"{col_let}{r_idx + 1}")
-
-    ws.row_dimensions[r_idx + 1].height = 52
-    for rr in (r_idx, r_idx + 1):
-        for cc in range(1, 7):
-            ws.cell(row=rr, column=cc).border = GRID_BORDER
-
-    widths = [18, 22, 34, 16, 26, 26]
+    widths = [24, 22, 22, 16, 18, 18]
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(idx)].width = w
+
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
 
 
 def build_ot_excel(ot: Any, evidencias_bytes: dict[int, bytes | None]) -> bytes:
