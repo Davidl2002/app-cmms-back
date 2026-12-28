@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
@@ -19,6 +20,18 @@ def _safe_download_evidence(object_key: str) -> bytes | None:
         return storage_service.download_bytes(object_key)
     except Exception:
         return None
+
+
+def _download_evidences_parallel(evidencias: list[Any]) -> dict[int, bytes | None]:
+    if not evidencias:
+        return {}
+    if len(evidencias) == 1:
+        ev = evidencias[0]
+        return {ev.id: _safe_download_evidence(ev.foto_url)}
+    workers = min(8, len(evidencias))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {ev.id: pool.submit(_safe_download_evidence, ev.foto_url) for ev in evidencias}
+        return {ev_id: fut.result() for ev_id, fut in futures.items()}
 
 
 # =========================================================
@@ -62,9 +75,7 @@ def export_orden_trabajo(
     formato: str,
 ) -> tuple[bytes, str]:
     ot = ot_service.get_ot_or_404(db, ot_id)
-    evidencias_bytes: dict[int, bytes | None] = {
-        ev.id: _safe_download_evidence(ev.foto_url) for ev in (ot.evidencias or [])
-    }
+    evidencias_bytes = _download_evidences_parallel(list(ot.evidencias or []))
 
     base_name = f"RM-OTC-01_{ot.codigo_ot}"
     if formato == "pdf":
@@ -82,13 +93,13 @@ def export_ordenes_trabajo_lote(
     if len(ot_ids) == 1:
         return export_orden_trabajo(db, ot_id=ot_ids[0], formato=formato)
 
-    bundle: list[tuple[OrdenTrabajo, dict[int, bytes | None]]] = []
-    for oid in ot_ids:
-        ot = ot_service.get_ot_or_404(db, oid)
-        ev_bytes = {
-            ev.id: _safe_download_evidence(ev.foto_url) for ev in (ot.evidencias or [])
-        }
-        bundle.append((ot, ev_bytes))
+    ots = [ot_service.get_ot_or_404(db, oid) for oid in ot_ids]
+    all_evs = [ev for ot in ots for ev in (ot.evidencias or [])]
+    all_bytes = _download_evidences_parallel(all_evs)
+    bundle: list[tuple[OrdenTrabajo, dict[int, bytes | None]]] = [
+        (ot, {ev.id: all_bytes.get(ev.id) for ev in (ot.evidencias or [])})
+        for ot in ots
+    ]
 
     base_name = f"RM-OTC-01_Lote_{len(bundle)}_OTs"
     if formato == "pdf":
