@@ -254,22 +254,36 @@ def _prepare_rl_image(
     max_width: float = 175.0,
     max_height: float = 125.0,
 ) -> RLImage | None:
-    """Convierte bytes de imagen a PNG RGB en memoria escalado proporcionalmente."""
+    """Redimensiona la imagen a resolución óptima de impresión y la comprime en memoria."""
     if not image_bytes:
         return None
     try:
         with PILImage.open(io.BytesIO(image_bytes)) as img:
-            if img.mode not in ("RGB", "L"):
+            has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+            if has_alpha:
+                rgba = img.convert("RGBA")
+                bg = PILImage.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                img = bg
+            elif img.mode != "RGB":
                 img = img.convert("RGB")
+
             orig_w, orig_h = img.size
             if orig_w <= 0 or orig_h <= 0:
                 return None
+
+            # Redimensionar a ~2.5x puntos (~180 DPI) antes de incrustar para acelerar ReportLab y reducir peso
+            target_px_w = max(120, int(max_width * 2.5))
+            target_px_h = max(120, int(max_height * 2.5))
+            if orig_w > target_px_w or orig_h > target_px_h:
+                img.thumbnail((target_px_w, target_px_h), PILImage.Resampling.LANCZOS)
+
             ratio = min(max_width / float(orig_w), max_height / float(orig_h), 1.0)
             draw_w = max(24.0, orig_w * ratio)
             draw_h = max(24.0, orig_h * ratio)
 
             out_buf = io.BytesIO()
-            img.save(out_buf, format="PNG")
+            img.save(out_buf, format="JPEG", quality=82, optimize=True)
             out_buf.seek(0)
             return RLImage(out_buf, width=draw_w, height=draw_h)
     except Exception:
