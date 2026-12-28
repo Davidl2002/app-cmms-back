@@ -68,6 +68,19 @@ def _fmt_date(d: date | None) -> str:
     return d.strftime("%Y-%m-%d") if d is not None else "—"
 
 
+def _apply_official_footer(ws: Any) -> None:
+    """Configura el pie de página oficial de impresión en Excel."""
+    ws.oddFooter.left.text = "REV: 05/ 08-05-2026"
+    ws.oddFooter.left.size = 8
+    ws.oddFooter.right.text = "&P de &N"
+    ws.oddFooter.right.size = 8
+    ws.oddFooter.center.text = (
+        "\nLa información del presente documento es propiedad exclusiva de ANDESFOODS Cía. Ltda. "
+        "y está prohibida su reproducción parcial y/o total sin autorización."
+    )
+    ws.oddFooter.center.size = 7
+
+
 def _apply_official_banner(
     ws: Any,
     total_cols: int,
@@ -108,6 +121,7 @@ def _apply_official_banner(
     for r in (1, 2):
         for c in range(1, total_cols + 1):
             ws.cell(row=r, column=c).border = HEADER_BORDER
+    _apply_official_footer(ws)
 
 
 def _prepare_xl_image(
@@ -597,6 +611,74 @@ def _populate_ot_sheet(
             font=FONT_BOLD if user_obj is not None else FONT_NORMAL,
             alignment=ALIGN_CENTER,
         )
+    r_idx += 2
+
+    # 10. CONTROL DE CAMBIOS DE LA OT
+    _section_banner(r_idx, "CONTROL DE CAMBIOS")
+    r_idx += 1
+
+    ws.row_dimensions[r_idx].height = 20
+    ws.cell(row=r_idx, column=1, value="Fecha / Hora")
+    ws.cell(row=r_idx, column=2, value="Usuario")
+    ws.cell(row=r_idx, column=3, value="Acción")
+    ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=4, value="Detalle del Cambio")
+    _style_range(r_idx, 1, 6, fill=FILL_SLATE, font=FONT_WHITE_BOLD, alignment=ALIGN_CENTER)
+    r_idx += 1
+
+    historial = list(getattr(ot, "historial", None) or [])
+    if not historial:
+        ws.row_dimensions[r_idx].height = 20
+        ws.cell(row=r_idx, column=1, value="—")
+        _style_range(r_idx, 1, 1, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        ws.cell(row=r_idx, column=2, value="—")
+        _style_range(r_idx, 2, 2, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        ws.cell(row=r_idx, column=3, value="—")
+        _style_range(r_idx, 3, 3, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+        ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+        ws.cell(row=r_idx, column=4, value="Sin modificaciones registradas.")
+        _style_range(r_idx, 4, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+        r_idx += 1
+    else:
+        for h in historial:
+            u_name = h.usuario.nombre_completo if getattr(h, "usuario", None) else "Sistema"
+            accion_txt = str(getattr(h, "accion", "") or "").replace("_", " ").strip()
+            ws.row_dimensions[r_idx].height = 22
+            ws.cell(row=r_idx, column=1, value=_fmt_dt(getattr(h, "created_at", None)))
+            _style_range(r_idx, 1, 1, font=FONT_NORMAL, alignment=ALIGN_CENTER)
+            ws.cell(row=r_idx, column=2, value=u_name)
+            _style_range(r_idx, 2, 2, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+            ws.cell(row=r_idx, column=3, value=accion_txt)
+            _style_range(r_idx, 3, 3, font=FONT_BOLD, alignment=ALIGN_CENTER)
+            ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+            ws.cell(row=r_idx, column=4, value=str(getattr(h, "detalle", "") or ""))
+            _style_range(r_idx, 4, 6, font=FONT_NORMAL, alignment=ALIGN_LEFT)
+            r_idx += 1
+
+    # Pie de página visible al final de la hoja (además de oddFooter)
+    r_idx += 1
+    ws.row_dimensions[r_idx].height = 18
+    ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=3)
+    ws.cell(row=r_idx, column=1, value="REV: 05/ 08-05-2026")
+    ws.cell(row=r_idx, column=1).font = Font(name="Calibri", size=8, bold=True, color="18181B")
+    ws.cell(row=r_idx, column=1).alignment = ALIGN_LEFT
+    ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+    ws.cell(row=r_idx, column=4, value="1 de 1")
+    ws.cell(row=r_idx, column=4).font = Font(name="Calibri", size=8, bold=True, color="18181B")
+    ws.cell(row=r_idx, column=4).alignment = Alignment(horizontal="right", vertical="center")
+    r_idx += 1
+    ws.row_dimensions[r_idx].height = 22
+    ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=6)
+    ws.cell(
+        row=r_idx,
+        column=1,
+        value=(
+            "La información del presente documento es propiedad exclusiva de ANDESFOODS Cía. Ltda. "
+            "y está prohibida su reproducción parcial y/o total sin autorización."
+        ),
+    )
+    ws.cell(row=r_idx, column=1).font = Font(name="Calibri", size=8, italic=True, color="52525B")
+    ws.cell(row=r_idx, column=1).alignment = ALIGN_CENTER
 
     widths = [24, 22, 22, 16, 18, 18]
     for idx, w in enumerate(widths, start=1):
