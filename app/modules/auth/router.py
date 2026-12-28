@@ -77,7 +77,7 @@ def get_me(
     summary="Listar técnicos activos para selectores de asignación",
 )
 def get_tecnicos_activos(
-    _current_user: AdminOrSuperDep,
+    _current_user: Annotated[Usuario, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> list[Usuario]:
     return service.list_tecnicos_activos(db)
